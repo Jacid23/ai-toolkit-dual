@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState, ReactNode } from 'react';
 import { isVideo, isAudio, isText, encodeFilePathForUrl } from '@/utils/basic';
+import { withReadKey } from '@/utils/readKey';
 
 interface SampleImageCardProps {
   imageUrl: string;
@@ -113,8 +114,7 @@ const SampleImageCard: React.FC<SampleImageCardProps> = ({
       // still scales it into the square card (object-cover), just sharp. Videos
       // keep ?thumb=1 for a cheap poster frame; without a thumb they come back
       // as video/* — abort the transfer and render the <video> element instead.
-      const thumbQuery = isItVideo ? '?thumb=1' : '';
-      fetch(`/api/img/${encodeFilePathForUrl(imageUrl)}${thumbQuery}`, {
+      fetch(`/api/img/${encodeFilePathForUrl(imageUrl, isItVideo ? 'thumb=1' : '')}`, {
         signal: controller.signal,
         cache: attempt ? 'reload' : 'default',
       })
@@ -185,7 +185,7 @@ const SampleImageCard: React.FC<SampleImageCardProps> = ({
             ) : isItAudio ? (
               <div className="w-full h-full flex items-center justify-center bg-gray-900">
                 <img
-                  src={`/api/audio/art/${encodeURIComponent(imageUrl)}`}
+                  src={withReadKey(`/api/audio/art/${encodeURIComponent(imageUrl)}`)}
                   alt={alt}
                   className="w-full h-full object-cover"
                   onError={e => {

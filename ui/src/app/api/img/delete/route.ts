@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
+import path from 'path';
 import { getDatasetsRoot, getTrainingFolder } from '@/server/settings';
 import { saveLocationRoots } from '@/server/jobFolders';
 
@@ -8,13 +9,18 @@ const fileExists = (p: string) => fs.promises.access(p).then(() => true).catch((
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { imgPath } = body;
     let datasetsPath = await getDatasetsRoot();
     const trainingPath = await getTrainingFolder();
+    if (typeof body.imgPath !== 'string') {
+      return NextResponse.json({ error: 'Invalid image path' }, { status: 400 });
+    }
+    // resolve so `..` segments collapse before the containment check
+    const imgPath = path.resolve(body.imgPath);
 
     // make sure the dataset path is in the image path
-    const roots = [datasetsPath, trainingPath, ...(await saveLocationRoots())];
-    if (!roots.some(r => imgPath.startsWith(r))) {
+    // every root resolved the same way, and matched up to a path separator (X:\Data must not match X:\Data2)
+    const roots = [datasetsPath, trainingPath, ...(await saveLocationRoots())].map(r => path.resolve(r));
+    if (!roots.some(r => imgPath.startsWith(r + path.sep))) {
       return NextResponse.json({ error: 'Invalid image path' }, { status: 400 });
     }
 
