@@ -4,6 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { promisify } from 'util';
 import { getDatasetsRoot } from '@/server/settings';
+import { resolveDataset } from '@/server/datasets';
 
 const brotliCompress = promisify(zlib.brotliCompress);
 const gzipCompress = promisify(zlib.gzip);
@@ -15,9 +16,9 @@ export async function POST(request: Request) {
   if (typeof datasetName !== 'string' || datasetName.trim() === '') {
     return NextResponse.json({ error: 'Invalid dataset name' }, { status: 400 });
   }
-  const datasetFolder = path.resolve(datasetsPath, datasetName);
-  // Must resolve to a direct child of the datasets root; rejects "..", absolute paths, and the root itself.
-  if (path.dirname(datasetFolder) !== datasetsPath || datasetFolder === datasetsPath) {
+  // dual build: a dataset at any depth (its path under the Datasets folder), never outside it
+  const datasetFolder = await resolveDataset(datasetName);
+  if (!datasetFolder) {
     return NextResponse.json({ error: 'Invalid dataset name' }, { status: 400 });
   }
 

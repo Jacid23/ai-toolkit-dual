@@ -42,6 +42,8 @@ import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from toolkit.job_thumbnails import write_thumbnails  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, 'scripts'))
+from rename_trainings import plan_files  # noqa: E402
 
 DB_PATH = os.environ.get('AITK_DB_PATH') or os.path.join(ROOT, 'aitk_db.db')
 META = 'config'
@@ -110,8 +112,7 @@ def convert_files(folder, plan):
     name = os.path.basename(folder)
     meta = os.path.join(folder, META)
     legacy = os.path.join(meta, 'legacy')
-    ckpt = re.compile(r'^' + re.escape(name) + r'_(\d+)\.safetensors$')
-    own_thumb = re.compile(r'^' + re.escape(name) + r'(?:_\d{9})?\.webp$')
+    own_thumb = re.compile(r'^' + re.escape(name) + r'(?:_\d+)?\.webp$')
     if not os.path.isdir(meta):
         plan.log('mkdir config')
         if not plan.dry:
@@ -151,7 +152,7 @@ def convert_files(folder, plan):
         else:
             plan.move(p, next_log() if f == 'log.txt' else os.path.join(legacy, f))
 
-    # the folder itself: LoRAs stay (steps padded to AITK's 9 digits), the rest goes to config\
+    # the folder itself: LoRAs stay (renumbered _01, _02 … below), the rest goes to config\
     for f in sorted(os.listdir(folder)):
         p = os.path.join(folder, f)
         if f == META or f == 'logs' and os.path.isdir(p):
@@ -168,36 +169,8 @@ def convert_files(folder, plan):
             else:
                 plan.move(p, os.path.join(meta, f))
             continue
-        if f == f'{name}.safetensors':
-            # the unnumbered final LoRA gets its step like every other save
-            step = saved_step(p)
-            if step is None:
-                try:
-                    step = int(job_config_of(folder)['config']['process'][0]['train']['steps'])
-                except Exception:
-                    step = None
-            numbered = f'{name}_{step:09d}.safetensors' if step else None
-            if numbered is None:
-                plan.log(f'kept  {f} (no step in it or the job config)')
-            elif os.path.exists(os.path.join(folder, numbered)):
-                plan.log(f'{numbered} already exists; {f} goes to config\\legacy')
-                plan.move(p, os.path.join(legacy, f))
-            else:
-                plan.move(p, os.path.join(folder, numbered))
-                plan.renamed.append((p, os.path.join(folder, numbered)))
-                meta_json = p[: -len('.safetensors')] + '.metadata.json'
-                if os.path.exists(meta_json):
-                    plan.move(meta_json, os.path.join(folder, numbered[: -len('.safetensors')] + '.metadata.json'))
-            continue
-        m = ckpt.match(f)
-        if m:
-            padded = f'{name}_{int(m.group(1)):09d}.safetensors'
-            if padded != f:
-                plan.move(p, os.path.join(folder, padded))
-                # LoRA Manager's file for it follows the new name
-                meta_json = p[: -len('.safetensors')] + '.metadata.json'
-                if os.path.exists(meta_json):
-                    plan.move(meta_json, os.path.join(folder, padded[: -len('.safetensors')] + '.metadata.json'))
+        # LoRAs (numbered or not) and their same-named files stay; they're renumbered below
+        if f.lower().endswith('.safetensors') or f == f'{name}.safetensors':
             continue
         # LoRA Manager's <lora>.metadata.json stay beside their LoRAs (wherever they are now)
         if f.lower().endswith(('.safetensors', '.metadata.json')) or own_thumb.match(f):
@@ -209,6 +182,14 @@ def convert_files(folder, plan):
 
     if not os.path.isdir(meta):
         return
+    # the LoRAs: numbered _01, _02 … in step order (the step stays inside each file), each with its
+    # same-named .webp / .metadata.json; AITK's numbering, shared with scripts/rename_trainings.py
+    if not plan.dry or os.path.isdir(folder):
+        for a, b in plan_files(folder, name, name):
+            plan.move(os.path.join(folder, a), os.path.join(folder, b))
+            if a.endswith('.safetensors'):
+                plan.renamed.append((os.path.join(folder, a), os.path.join(folder, b)))
+
     # config\: the script's renamed job_config / config.yaml back to AITK's names, extras to legacy
     for f in sorted(os.listdir(meta)):
         p = os.path.join(meta, f)

@@ -1,12 +1,6 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import {
-  ModelArch,
-  quantizationOptions,
-  defaultQtype,
-  jobTypeOptions,
-  SampleTags,
-} from './options';
+import { ModelArch, quantizationOptions, defaultQtype, jobTypeOptions, SampleTags } from './options';
 import { useModelArchs } from '@/extensions/modelArchs';
 import { defaultCompileOptions, defaultDatasetConfig } from './jobConfig';
 import { GroupedSelectOption, JobConfig, SelectOption } from '@/types';
@@ -40,6 +34,8 @@ import VaeSelect from '@/components/VaeSelect';
 import { DatasetPromptAutoLoad, loadDatasetPrompts } from '@/components/DatasetPromptLink';
 import ComfySampleToggle from '@/components/ComfySampleSelect';
 import ModelDownloadButton from '@/components/ModelDownloadButton';
+import { apiClient } from '@/utils/api';
+import { lastVersion, nameBase, settingsCode } from '@/utils/loraName';
 
 type Props = {
   jobConfig: JobConfig;
@@ -61,6 +57,13 @@ type Props = {
 
 const isDev = process.env.NODE_ENV === 'development';
 
+// DUAL BUILD: a control-dataset picker's options with a blank "none" first; the dataset options may be
+// grouped by folder (New Job) or flat (Live Edit), and react-select wants one shape per list
+const withNoDataset = (options: any[]): any[] => {
+  const none = { value: '', label: ' ' };
+  return options.length && 'options' in options[0] ? [{ label: '', options: [none] }, ...options] : [none, ...options];
+};
+
 export default function SimpleJob({
   jobConfig,
   setJobConfig,
@@ -78,14 +81,40 @@ export default function SimpleJob({
 }: Props) {
   const { archs: modelArchs, groupedModelOptions } = useModelArchs();
 
+  // DUAL BUILD: a new job's name is what the user types (character + version, 'Lexi_v03') plus a
+  // code of its settings ('_RK8814_A4Sig', utils/loraName.ts), kept in step as settings change.
+  // An existing job's name stays as it is.
+  const autoName = runId === null && !liveEdit;
+  const nameCode = settingsCode(jobConfig.config.process[0]);
+  useEffect(() => {
+    if (!autoName) return;
+    const base = nameBase(jobConfig.config.name);
+    const want = base ? `${base}_${nameCode}` : '';
+    if (want !== jobConfig.config.name) setJobConfig(want, 'config.name');
+  }, [nameCode, autoName]);
+  // every name ever used, for the "last: Lexi_v02" hint
+  const [knownNames, setKnownNames] = useState<string[]>([]);
+  useEffect(() => {
+    if (!autoName) return;
+    apiClient
+      .get('/api/jobs/names')
+      .then(r => setKnownNames(r.data?.names ?? []))
+      .catch(() => {});
+  }, [autoName]);
+
   // --- Save/sample schedule + epoch calculator -----------------------------
   // One field drives save_schedule; a sample auto-follows every save (handled in
   // the trainer). The epoch calculator pre-fills meaningful step numbers.
   const initialSchedule: number[] = jobConfig.config.process[0].save.save_schedule || [];
   const [scheduleText, setScheduleText] = useState<string>(initialSchedule.join(', '));
-  const [epochInfo, setEpochInfo] = useState<{ steps_per_epoch: number; total_images: number; epochs: number[] } | null>(
-    null,
-  );
+  const [epochInfo, setEpochInfo] = useState<{
+    steps_per_epoch: number;
+    total_images: number;
+    epochs: number[];
+    has_reg: boolean;
+    unknown_sizes: number;
+    approximate: boolean;
+  } | null>(null);
   const [epochLoading, setEpochLoading] = useState(false);
   const [epochError, setEpochError] = useState<string | null>(null);
 
@@ -132,10 +161,18 @@ export default function SimpleJob({
     setEpochError(null);
     try {
       const p = jobConfig.config.process[0];
+      // everything the trainer's epoch length depends on (see /api/datasets/epochs)
       const datasets = (p.datasets || []).map((d: any) => ({
         folder_path: d.folder_path,
         num_repeats: d.num_repeats || 1,
-        num_resolutions: Array.isArray(d.resolution) ? d.resolution.length : 1,
+        resolution: d.resolution,
+        flip_x: !!d.flip_x,
+        flip_y: !!d.flip_y,
+        is_reg: !!d.is_reg,
+        batch_size: d.batch_size ?? null,
+        buckets: d.buckets,
+        scale: d.scale,
+        square_crop: d.square_crop,
       }));
       const res = await fetch('/api/datasets/epochs', {
         method: 'POST',
@@ -145,6 +182,9 @@ export default function SimpleJob({
           batch_size: p.train.batch_size,
           gradient_accumulation: p.train.gradient_accumulation,
           total_steps: p.train.steps,
+          pool_datasets: !!p.train.pool_datasets,
+          is_video: isVideoModel,
+          arch: p.model.arch,
         }),
       });
       const data = await res.json();
@@ -157,6 +197,9 @@ export default function SimpleJob({
           steps_per_epoch: data.steps_per_epoch,
           total_images: data.total_images,
           epochs: data.epochs || [],
+          has_reg: !!data.has_reg,
+          unknown_sizes: data.unknown_sizes || 0,
+          approximate: !!data.approximate,
         });
       }
     } catch (e: any) {
@@ -352,13 +395,38 @@ export default function SimpleJob({
           <Card title="Job" locked={liveEdit}>
             <TextInput
               label="Training Name"
-              value={jobConfig.config.name}
+              value={autoName ? nameBase(jobConfig.config.name) : jobConfig.config.name}
               docKey="config.name"
-              onChange={value => setJobConfig(value, 'config.name')}
-              placeholder="Enter training name"
+              onChange={value => setJobConfig(autoName ? (value ? `${value}_${nameCode}` : '') : value, 'config.name')}
+              placeholder={autoName ? 'Character_v01' : 'Enter training name'}
               disabled={runId !== null}
               required
             />
+            {autoName &&
+              (() => {
+                const base = nameBase(jobConfig.config.name);
+                const last = lastVersion(base, knownNames);
+                return (
+                  <p className="text-xs text-gray-500 pb-2 break-all">
+                    {base ? (
+                      <>
+                        Name: <span className="text-gray-300">{jobConfig.config.name}</span>
+                      </>
+                    ) : (
+                      <>
+                        Type the character and version; <span className="text-gray-300">_{nameCode}</span> is added from
+                        the settings
+                      </>
+                    )}
+                    {last && (
+                      <>
+                        {' '}
+                        · last: <span className="text-gray-300">{last}</span>
+                      </>
+                    )}
+                  </p>
+                );
+              })()}
             {/* DUAL BUILD: the folder this job's output folder is made in, set like the name before
                 the first run (moving it after would leave its files behind) */}
             <TextInput
@@ -372,7 +440,9 @@ export default function SimpleJob({
               const loc = (jobConfig.config.process[0].save_location || '').trim();
               const absolute = /^([a-zA-Z]:[\\/]|[\\/]{2}|\/)/.test(loc);
               if (loc && !absolute)
-                return <p className="text-xs text-red-400 pb-2">Use a full path (e.g. J:\Training\Group), or leave blank.</p>;
+                return (
+                  <p className="text-xs text-red-400 pb-2">Use a full path (e.g. J:\Training\Group), or leave blank.</p>
+                );
               const root = (loc || jobConfig.config.process[0].training_folder || '').replace(/[\\/]+$/, '');
               return root && jobConfig.config.name ? (
                 <p className="text-xs text-gray-500 pb-2 break-all">
@@ -418,7 +488,13 @@ export default function SimpleJob({
               label="Model Architecture"
               value={jobConfig.config.process[0].model.arch}
               onChange={value => {
-                handleModelArchChange(modelArchs, jobConfig.config.process[0].model.arch, value, jobConfig, setJobConfig);
+                handleModelArchChange(
+                  modelArchs,
+                  jobConfig.config.process[0].model.arch,
+                  value,
+                  jobConfig,
+                  setJobConfig,
+                );
                 onArchChanged?.(value);
               }}
               options={groupedModelOptions}
@@ -909,8 +985,20 @@ export default function SimpleJob({
                 {epochInfo && (
                   <div className="mt-1">
                     <p className="text-xs text-gray-400">
-                      {epochInfo.total_images} images · 1 epoch ≈ {epochInfo.steps_per_epoch} steps · click to add
+                      {epochInfo.total_images} images · 1 epoch ≈ {epochInfo.steps_per_epoch} steps
+                      {epochInfo.has_reg && ' (regularization takes every other step)'} · click to add
                     </p>
+                    {epochInfo.unknown_sizes > 0 && (
+                      <p className="text-xs text-yellow-500">
+                        {epochInfo.unknown_sizes} file{epochInfo.unknown_sizes === 1 ? '' : 's'} couldn’t be sized, so
+                        the steps are approximate.
+                      </p>
+                    )}
+                    {epochInfo.approximate && (
+                      <p className="text-xs text-yellow-500">
+                        This model’s bucket sizes aren’t known here, so at this batch size the steps are approximate.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-1 mt-1">
                       {epochInfo.epochs.map((step, i) => {
                         const active = parseSteps(scheduleText).includes(step);
@@ -924,7 +1012,7 @@ export default function SimpleJob({
                               active ? 'bg-green-700 text-white' : 'bg-gray-700 text-gray-200 hover:bg-gray-600'
                             }`}
                           >
-                            {step}
+                            <span className={active ? 'text-green-200' : 'text-gray-400'}>e{i + 1}</span> {step}
                           </button>
                         );
                       })}
@@ -1529,7 +1617,7 @@ export default function SimpleJob({
                           onChange={value =>
                             setJobConfig(value == '' ? null : value, `config.process[0].datasets[${i}].control_path`)
                           }
-                          options={[{ value: '', label: <>&nbsp;</> }, ...datasetOptions]}
+                          options={withNoDataset(datasetOptions)}
                         />
                       )}
                       {modelArch?.additionalSections?.includes('datasets.multi_control_paths') && (
@@ -1545,7 +1633,7 @@ export default function SimpleJob({
                                 `config.process[0].datasets[${i}].control_path_1`,
                               )
                             }
-                            options={[{ value: '', label: <>&nbsp;</> }, ...datasetOptions]}
+                            options={withNoDataset(datasetOptions)}
                           />
                           <SelectInput
                             label="Control Dataset 2"
@@ -1558,7 +1646,7 @@ export default function SimpleJob({
                                 `config.process[0].datasets[${i}].control_path_2`,
                               )
                             }
-                            options={[{ value: '', label: <>&nbsp;</> }, ...datasetOptions]}
+                            options={withNoDataset(datasetOptions)}
                           />
                           <SelectInput
                             label="Control Dataset 3"
@@ -1571,7 +1659,7 @@ export default function SimpleJob({
                                 `config.process[0].datasets[${i}].control_path_3`,
                               )
                             }
-                            options={[{ value: '', label: <>&nbsp;</> }, ...datasetOptions]}
+                            options={withNoDataset(datasetOptions)}
                           />
                         </>
                       )}
@@ -1799,7 +1887,11 @@ export default function SimpleJob({
           <Card title="Sample">
             <div className="pb-3">
               <ComfySampleToggle
-                checked={!!(jobConfig.config.process[0].sample.comfy_sample || jobConfig.config.process[0].sample.comfy_workflow)}
+                checked={
+                  !!(
+                    jobConfig.config.process[0].sample.comfy_sample || jobConfig.config.process[0].sample.comfy_workflow
+                  )
+                }
                 onChange={value =>
                   setJobConfig(
                     { ...jobConfig.config.process[0].sample, comfy_sample: value, comfy_workflow: undefined },
@@ -1819,9 +1911,8 @@ export default function SimpleJob({
               />
               {jobConfig.config.process[0].sample.defer_samples && (
                 <p className="text-xs text-gray-500 mt-1">
-                  Nothing is sampled during training, so every GPU stays on the run. Each checkpoint shows as
-                  &quot;Not sampled&quot; on the Samples tab: Select missing → Regenerate renders them on either
-                  ComfyUI.
+                  Nothing is sampled during training, so every GPU stays on the run. Each checkpoint shows as &quot;Not
+                  sampled&quot; on the Samples tab: Select missing → Regenerate renders them on either ComfyUI.
                 </p>
               )}
             </div>
@@ -1847,17 +1938,20 @@ export default function SimpleJob({
                 {!isLlmModel && (
                   <>
                     {/* internal sampler only; ComfyUI uses its own sampler/scheduler above */}
-                    {!(jobConfig.config.process[0].sample.comfy_sample || jobConfig.config.process[0].sample.comfy_workflow) && (
-                    <SelectInput
-                      label="Sampler"
-                      className="pt-2"
-                      value={jobConfig.config.process[0].sample.sampler}
-                      onChange={value => setJobConfig(value, 'config.process[0].sample.sampler')}
-                      options={[
-                        { value: 'flowmatch', label: 'FlowMatch' },
-                        { value: 'ddpm', label: 'DDPM' },
-                      ]}
-                    />
+                    {!(
+                      jobConfig.config.process[0].sample.comfy_sample ||
+                      jobConfig.config.process[0].sample.comfy_workflow
+                    ) && (
+                      <SelectInput
+                        label="Sampler"
+                        className="pt-2"
+                        value={jobConfig.config.process[0].sample.sampler}
+                        onChange={value => setJobConfig(value, 'config.process[0].sample.sampler')}
+                        options={[
+                          { value: 'flowmatch', label: 'FlowMatch' },
+                          { value: 'ddpm', label: 'DDPM' },
+                        ]}
+                      />
                     )}
                     <NumberInput
                       label="Guidance Scale"
@@ -2102,14 +2196,18 @@ export default function SimpleJob({
                                 onChange={value => setJobConfig(value, `config.process[0].sample.samples[${i}].prompt`)}
                                 placeholder="Enter prompt"
                                 required
+                                autoGrow
                               />
                             ) : (
-                              <TextInput
+                              <TextAreaInput
                                 label={`Prompt`}
                                 value={sample.prompt}
                                 onChange={value => setJobConfig(value, `config.process[0].sample.samples[${i}].prompt`)}
                                 placeholder={isLlmModel ? 'blank = LLM Prompt' : 'Enter prompt'}
                                 required={!isLlmModel}
+                                rows={1}
+                                autoGrow
+                                singleLine
                               />
                             )}
                           </>

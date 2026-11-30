@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { writeFile, mkdir } from 'fs/promises';
 import path, { join } from 'path';
 import { getDatasetsRoot } from '@/server/settings';
+import { resolveDataset } from '@/server/datasets';
 
 export async function POST(request: NextRequest) {
   try {
@@ -21,9 +22,9 @@ export async function POST(request: NextRequest) {
     if (typeof datasetName !== 'string' || datasetName.trim() === '') {
       return NextResponse.json({ error: 'Invalid dataset name' }, { status: 400 });
     }
-    const uploadDir = path.resolve(datasetsPath, datasetName);
-    // Must resolve to a direct child of the datasets root; rejects "..", absolute paths, and the root itself.
-    if (path.dirname(uploadDir) !== datasetsPath || uploadDir === datasetsPath) {
+    // dual build: a dataset at any depth (its path under the Datasets folder), never outside it
+    const uploadDir = await resolveDataset(datasetName);
+    if (!uploadDir) {
       return NextResponse.json({ error: 'Invalid dataset name' }, { status: 400 });
     }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import classNames from 'classnames';
 import dynamic from 'next/dynamic';
 import { CircleHelp } from 'lucide-react';
@@ -109,14 +109,52 @@ export interface TextAreaInputProps extends InputProps {
   onChange: (value: string) => void;
   disabled?: boolean;
   rows?: number;
+  // grows (never shrinks below `rows`) to fit its text, as the text or the box's width changes
+  autoGrow?: boolean;
+  // wraps for reading, but Enter / pasted line breaks don't add new lines (single-line prompts)
+  singleLine?: boolean;
 }
 
 export const TextAreaInput = forwardRef<HTMLTextAreaElement, TextAreaInputProps>((props: TextAreaInputProps, ref) => {
-  const { label, value, onChange, placeholder, required, disabled, rows = 4, className, docKey = null } = props;
+  const {
+    label,
+    value,
+    onChange,
+    placeholder,
+    required,
+    disabled,
+    rows = 4,
+    className,
+    docKey = null,
+    autoGrow = false,
+    singleLine = false,
+  } = props;
   let { doc } = props;
   if (!doc && docKey) {
     doc = getDoc(docKey);
   }
+  const inner = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(ref, () => inner.current as HTMLTextAreaElement);
+  const fit = useCallback(() => {
+    const el = inner.current;
+    if (!el || !autoGrow) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [autoGrow]);
+  useLayoutEffect(fit, [fit, value]);
+  useEffect(() => {
+    const el = inner.current;
+    if (!el || !autoGrow || typeof ResizeObserver === 'undefined') return;
+    let width = el.offsetWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth !== width) {
+        width = el.offsetWidth;
+        fit();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [autoGrow, fit]);
   return (
     <div className={classNames(className)}>
       {label && (
@@ -130,12 +168,13 @@ export const TextAreaInput = forwardRef<HTMLTextAreaElement, TextAreaInputProps>
         </label>
       )}
       <textarea
-        ref={ref}
+        ref={inner}
         value={value}
         onChange={e => {
-          if (!disabled) onChange(e.target.value);
+          if (!disabled) onChange(singleLine ? e.target.value.replace(/\s*[\r\n]+\s*/g, ' ') : e.target.value);
         }}
-        className={`${inputClasses} ${disabled ? 'opacity-30 cursor-not-allowed' : ''}`}
+        onKeyDown={singleLine ? e => e.key === 'Enter' && e.preventDefault() : undefined}
+        className={`${inputClasses} ${autoGrow ? 'resize-none overflow-hidden' : ''} ${disabled ? 'opacity-30 cursor-not-allowed' : ''}`}
         placeholder={placeholder}
         required={required}
         disabled={disabled}

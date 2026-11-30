@@ -1,25 +1,13 @@
-import { NextResponse } from 'next/server';
-import fs from 'fs';
-import { getDatasetsRoot } from '@/server/settings';
+import { NextRequest, NextResponse } from 'next/server';
+import { scanDatasets } from '@/server/datasets';
 
-export async function GET() {
+// DUAL BUILD: every dataset at any depth, named by its path under the Datasets folder
+// ('Krea2/Lexi/A_l3xi_36'). ?tree=1 also returns the group folders (with their image counts).
+export async function GET(request: NextRequest) {
   try {
-    let datasetsPath = await getDatasetsRoot();
-
-    // if folder doesnt exist, create it
-    try {
-      await fs.promises.access(datasetsPath);
-    } catch {
-      await fs.promises.mkdir(datasetsPath);
-    }
-
-    // find all the folders in the datasets folder
-    let folders = (await fs.promises.readdir(datasetsPath, { withFileTypes: true }))
-      .filter(dirent => dirent.isDirectory())
-      .filter(dirent => !dirent.name.startsWith('.'))
-      .map(dirent => dirent.name);
-
-    return NextResponse.json(folders);
+    const tree = await scanDatasets();
+    if (request.nextUrl.searchParams.get('tree')) return NextResponse.json(tree);
+    return NextResponse.json(tree.datasets.map(d => d.path));
   } catch (error) {
     return NextResponse.json({ error: 'Failed to fetch datasets' }, { status: 500 });
   }

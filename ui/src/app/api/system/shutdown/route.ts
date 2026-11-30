@@ -1,16 +1,31 @@
-import { NextResponse } from 'next/server';
-import fs from 'fs';
-import path from 'path';
+import { NextRequest, NextResponse } from 'next/server';
+import { readShutdownRequest, writeShutdownRequest } from '../../../../../cron/shutdownRequest';
 
-// dual-GPU build: full shutdown from the UI. Writes the .dual_shutdown flag so
-// the Start-Dual.bat supervisor loop STOPS (its default on any exit is to
-// relaunch). concurrently --kill-others tears down the worker when Next exits.
-export async function GET() {
-  try {
-    fs.writeFileSync(path.resolve(process.cwd(), '..', '.dual_shutdown'), '1');
-  } catch (e) {
-    console.error('shutdown: could not write flag', e);
+function status() {
+  const request = readShutdownRequest();
+  if (request?.serverPid !== process.pid) return { phase: 'idle' };
+  const { phase, training, other, message } = request;
+  return { phase, training, other, message };
+}
+
+export function GET() {
+  return NextResponse.json(status(), { headers: { 'Cache-Control': 'no-store' } });
+}
+
+export function POST(request: NextRequest) {
+  const origin = request.headers.get('origin');
+  const host = request.headers.get('host');
+  if (!origin || !host || ![`http://${host}`, `https://${host}`].includes(origin)) {
+    return NextResponse.json({ message: 'Open the AI Toolkit page to request shutdown.' }, { status: 403 });
   }
-  setTimeout(() => process.exit(0), 600);
-  return NextResponse.json({ ok: true, action: 'shutdown' });
+  try {
+    const current = status();
+    if (current.phase === 'idle' || current.phase === 'error') {
+      writeShutdownRequest({ serverPid: process.pid, phase: 'requested', training: 0, other: 0 });
+    }
+    return NextResponse.json(status(), { status: 202 });
+  } catch (error) {
+    console.error('Could not request AI Toolkit shutdown:', error);
+    return NextResponse.json({ message: 'Could not request shutdown. Try again.' }, { status: 500 });
+  }
 }

@@ -5,6 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { TOOLKIT_ROOT, getJobRoot, getHFToken, getModelsPath } from '../paths';
 import { resolveDetachedPythonPath } from '../pythonPath';
+import { shutdownPending } from '../shutdownRequest';
 const isWindows = process.platform === 'win32';
 
 const appendJobLog = (logPath: string, message: string) => {
@@ -177,9 +178,7 @@ const watchDetachedJob = (pid: number, jobID: string, logPath: string) => {
   if (timer.unref) timer.unref();
 };
 
-const startAndWatchJob = (job: Job) => {
-  // starts and watches the job asynchronously
-  return new Promise<void>(async (resolve, reject) => {
+const startAndWatchJob = async (job: Job) => {
     const jobID = job.id;
 
     // setup the training: in the job's save location (dual build), else the Training Folder
@@ -411,12 +410,10 @@ const startAndWatchJob = (job: Job) => {
         fs.closeSync(logFd);
       }
     }
-    // Resolve the promise immediately after starting the process
-    resolve();
-  });
 };
 
 export default async function startJob(jobID: string) {
+  if (shutdownPending()) return;
   const job: Job | null = await prisma.job.findUnique({
     where: { id: jobID },
   });
@@ -431,9 +428,19 @@ export default async function startJob(jobID: string) {
       status: 'running',
       stop: false,
       return_to_queue: false,
+      stop_at_checkpoint: false,
+      pid: null,
       info: 'Starting job...',
     },
   });
-  // start and watch the job asynchronously so the cron can continue
-  startAndWatchJob(job);
+  // The process stays detached. Await its PID receipt before another queue tick.
+  try {
+    await startAndWatchJob(job);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Could not start the job.';
+    await prisma.job.update({
+      where: { id: jobID },
+      data: { status: 'error', info: `Error launching job: ${message}`, pid: null },
+    });
+  }
 }

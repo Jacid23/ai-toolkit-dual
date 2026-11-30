@@ -9,7 +9,7 @@ export default function Dashboard() {
     <>
       <TopBar>
         <div>
-          <h1 className="text-base sm:text-lg">Queue</h1>
+          <h1 className="text-base sm:text-lg">Unfinished</h1>
         </div>
         <div className="flex-1"></div>
         <div>
@@ -22,7 +22,7 @@ export default function Dashboard() {
           </Link>
         </div>
       </TopBar>
-      {/* DUAL BUILD: the GPU queues; idle trainings are on the Trainings page */}
+      {/* DUAL BUILD: the GPU queues and every unfinished training; completed ones are on the Completed page */}
       <MainContent className="overflow-hidden">
         <JobsTable view="queue" />
       </MainContent>

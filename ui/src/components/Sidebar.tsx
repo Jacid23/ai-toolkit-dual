@@ -3,19 +3,34 @@
 import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, Settings, BrainCircuit, Images, Plus, X, Sparkles, Power, RotateCcw, Columns3, Library, FolderTree } from 'lucide-react';
+import {
+  Home,
+  Settings,
+  BrainCircuit,
+  Images,
+  Plus,
+  X,
+  Sparkles,
+  Power,
+  RotateCcw,
+  Columns3,
+  Library,
+  FolderTree,
+} from 'lucide-react';
 import { FaXTwitter, FaDiscord, FaYoutube } from 'react-icons/fa6';
 import { createGlobalState } from 'react-global-hooks';
 import ThemeToggle from './ThemeToggle';
 import ThemeLogo from './ThemeLogo';
 import ActiveJobWidget from './ActiveJobWidget';
 import OstrisCloudBalance from './OstrisCloudBalance';
+import { useToolkitShutdown } from './useToolkitShutdown';
 
 export const mobileSidebarState = createGlobalState<boolean>(false);
 
 const Sidebar = () => {
   const [isMobileOpen, setIsMobileOpen] = mobileSidebarState.use();
   const pathname = usePathname();
+  const shutdown = useToolkitShutdown();
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -38,8 +53,8 @@ const Sidebar = () => {
     { name: 'Dashboard', href: '/dashboard', icon: Home },
     { name: 'Generate', href: '/generate', icon: Sparkles, badge: 'alpha' },
     { name: 'New Job', href: '/jobs/new', icon: Plus },
-    { name: 'Queue', href: '/jobs', icon: BrainCircuit },
-    { name: 'Trainings', href: '/trainings', icon: FolderTree },
+    { name: 'Unfinished', href: '/jobs', icon: BrainCircuit },
+    { name: 'Completed', href: '/trainings', icon: FolderTree },
     { name: 'Compare', href: '/compare', icon: Columns3 },
     { name: 'Datasets', href: '/datasets', icon: Images },
     { name: 'Prompts', href: '/prompts', icon: Library },
@@ -113,8 +128,13 @@ const Sidebar = () => {
       {/* Dual-build server controls (launcher console is hidden, so control it here) */}
       <div className="px-2 py-2 border-t border-gray-800 grid grid-cols-2 gap-2">
         <button
+          disabled={shutdown.pending}
           onClick={() => {
-            if (confirm('Restart the AI-Toolkit server? It bounces and comes back in a few seconds. Training jobs keep running.')) {
+            if (
+              confirm(
+                'Restart the AI-Toolkit server? It bounces and comes back in a few seconds. Training jobs keep running.',
+              )
+            ) {
               fetch('/api/system/restart').catch(() => {});
             }
           }}
@@ -124,16 +144,14 @@ const Sidebar = () => {
           <RotateCcw className="w-4 h-4" /> Restart
         </button>
         <button
-          onClick={() => {
-            if (confirm('Shut down AI-Toolkit? Running training jobs keep going; only the UI/server stops.')) {
-              fetch('/api/system/shutdown').catch(() => {});
-            }
-          }}
-          className="flex items-center justify-center gap-2 px-3 py-2 text-sm text-red-300 bg-gray-800 hover:bg-red-900/40 rounded-lg transition-colors"
-          title="Shut the server down"
+          disabled={shutdown.pending}
+          onClick={() => void shutdown.request()}
+          className="flex items-center justify-center gap-2 px-3 py-2 text-sm text-red-300 bg-gray-800 hover:bg-red-900/40 rounded-lg transition-colors disabled:opacity-60"
+          title="Stop active jobs and shut down AI Toolkit"
         >
           <Power className="w-4 h-4" /> Shutdown
         </button>
+        {shutdown.message && <p className="col-span-2 px-1 text-xs text-gray-200" role={shutdown.failed ? 'alert' : 'status'}>{shutdown.message}</p>}
       </div>
 
       {/* Social links grid */}
@@ -160,7 +178,9 @@ const Sidebar = () => {
   return (
     <>
       {/* Desktop sidebar - always visible on md+ */}
-      <div className="hidden md:flex flex-col w-59 shrink-0 overflow-y-auto overflow-x-hidden bg-gray-900 text-gray-100">{sidebarContent}</div>
+      <div className="hidden md:flex flex-col w-59 shrink-0 overflow-y-auto overflow-x-hidden bg-gray-900 text-gray-100">
+        {sidebarContent}
+      </div>
 
       {/* Mobile overlay sidebar */}
       <div

@@ -44,6 +44,7 @@ export default function JobLiveEdit({ job }: { job: Job }) {
     if (p.sample?.sampler) updates.sampler = p.sample.sampler;
     updates.defer_samples = !!p.sample?.defer_samples;
     updates.comfy_server = typeof p.sample?.comfy_server === 'string' ? p.sample.comfy_server : '';
+    if (p.sample?.comfy) updates.comfy = p.sample.comfy;
     const prompts = ((p.sample?.samples as any[]) || []).map(s => s?.prompt).filter(Boolean);
     if (prompts.length) updates.sample_prompts = prompts;
     if (n(p.save?.save_every) != null) updates.save_every = n(p.save?.save_every);
@@ -57,6 +58,7 @@ export default function JobLiveEdit({ job }: { job: Job }) {
       const applied = [
         now.includes('sample_prompts') ? ' Sample prompts saved now (Samples tab slots updated).' : '',
         now.includes('comfy_server') ? ' ComfyUI switched now.' : '',
+        now.includes('comfy') ? ' ComfyUI sample settings saved now.' : '',
       ].join('');
       setMsg(`Queued ${(r.data?.queued || []).length} change(s) — applies at the next save.${applied}`);
     } catch (e: any) {

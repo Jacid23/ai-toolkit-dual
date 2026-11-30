@@ -2,6 +2,7 @@ import prisma from '../prisma';
 
 import { Job, Queue } from '@prisma/client';
 import startJob from './startJob';
+import { shutdownPending } from '../shutdownRequest';
 
 // dual-GPU build: a job started with gpu_ids "0,1" (split) occupies both
 // single-GPU queues, and vice versa - queues must not start jobs on a GPU
@@ -20,6 +21,7 @@ export default async function processQueue() {
   });
 
   for (const queue of queues) {
+    if (shutdownPending()) return;
     if (!queue.is_running) {
       // stop any running jobs first
       const runningJobs: Job[] = await prisma.job.findMany({

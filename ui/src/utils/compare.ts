@@ -1,6 +1,8 @@
 // Compare page types and helpers shared by the page and the API routes (no server imports here).
 
-export type CompareRun = { kind: 'job'; jobId: string; name: string } | { kind: 'folder'; folder: string; name: string };
+export type CompareRun =
+  | { kind: 'job'; jobId: string; name: string }
+  | { kind: 'folder'; folder: string; name: string };
 
 export interface CompareSettings {
   workflow: string;
@@ -18,7 +20,17 @@ export interface CompareSettings {
   neg: string;
   regen: 'missing' | 'all';
   server?: 'main' | 'later'; // which ComfyUI renders (Settings: ComfyUI Address / Later Samples ComfyUI)
+  extraLoras?: ExtraLora[]; // applied with the checkpoint on every image (detailers…)
 }
+
+// name = ComfyUI's LoRA list name (folder/file.safetensors); LoRA Manager's loader takes it too
+export type ExtraLora = { name: string; strength: number };
+
+// the extra LoRAs worth sending: named, with a usable strength
+export const activeExtraLoras = (list: ExtraLora[] | undefined | null): ExtraLora[] =>
+  (Array.isArray(list) ? list : [])
+    .filter(l => l && typeof l.name === 'string' && l.name.trim())
+    .map(l => ({ name: l.name.trim(), strength: Number.isFinite(Number(l.strength)) ? Number(l.strength) : 1 }));
 
 export interface CompareData {
   runs: CompareRun[];
@@ -129,9 +141,7 @@ export function alignRows(lists: ScannedFile[][]): AlignedRow[] {
     return d[Math.floor(d.length / 2)];
   };
   const tol = Math.min(...withSteps.map(c => interval(c.map(x => x.s)))) / 2;
-  const entries = withSteps
-    .flatMap((c, ri) => c.map(x => ({ ...x, ri })))
-    .sort((a, b) => a.s - b.s || a.ri - b.ri);
+  const entries = withSteps.flatMap((c, ri) => c.map(x => ({ ...x, ri }))).sort((a, b) => a.s - b.s || a.ri - b.ri);
   const rows: AlignedRow[] = [];
   for (const { f, s, ri } of entries) {
     let best: AlignedRow | null = null;

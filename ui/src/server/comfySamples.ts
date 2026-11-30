@@ -24,8 +24,9 @@ import {
   tiedWorkflow,
   withComfyUrl,
   workflowValues,
+  checkpointStep,
 } from '@/server/compare';
-import { DEFAULT_COMPARE_SETTINGS } from '@/utils/compare';
+import { DEFAULT_COMPARE_SETTINGS, activeExtraLoras } from '@/utils/compare';
 import { jobSamples } from '@/server/jobSamples';
 import { refreshThumbnailsSoon } from '@/server/thumbnails';
 
@@ -102,13 +103,13 @@ function jobComfySettings(job: Job): Record<string, any> {
   set('neg', typeof sample.neg === 'string' && sample.neg.trim() ? sample.neg : undefined);
   for (const k of ['model', 'te', 'vae', 'sampler', 'scheduler']) set(k, typeof c[k] === 'string' ? c[k] : undefined);
   set('strength', num(c.strength));
+  const extras = activeExtraLoras(c.extra_loras);
+  if (extras.length) out.extraLoras = extras;
   return out;
 }
 
-const stepFromCheckpoint = (file: string): number => {
-  const m = path.basename(file).match(/_(\d{6,})\./);
-  return m ? parseInt(m[1], 10) : 0;
-};
+// dual build: a checkpoint's step comes from inside it (names are _01, _02 …)
+const stepFromCheckpoint = async (file: string): Promise<number> => (await checkpointStep(file)) ?? 0;
 
 async function latestCheckpoint(folder: string): Promise<string | null> {
   const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
@@ -158,12 +159,11 @@ export async function renderTrainingSamples(job: Job, opts: RenderOpts) {
   let step = Number(opts.step) || 0;
   if (opts.checkpoint) {
     checkpoint = opts.checkpoint;
-    step = step || stepFromCheckpoint(opts.checkpoint);
+    step = step || (await stepFromCheckpoint(opts.checkpoint));
   } else if (!opts.base) {
     checkpoint = await latestCheckpoint(await jobFolder(job));
-    if (checkpoint) step = stepFromCheckpoint(checkpoint) || step;
+    if (checkpoint) step = (await stepFromCheckpoint(checkpoint)) || step;
   }
-
 
   const trigger: string = procOf(job)?.trigger_word ?? '';
   const prompts = (opts.prompts?.length ? opts.prompts : jobSamplePrompts(job)).map(p =>
@@ -259,7 +259,8 @@ export async function renderTrainingSamples(job: Job, opts: RenderOpts) {
       } catch {
         unreachableSince ||= Date.now();
         if (Date.now() - unreachableSince > 1000 * 60 * 10) {
-          for (const { idx } of Array.from(remaining.values())) errors.push(`job ${idx}: ComfyUI unreachable for 10 min`);
+          for (const { idx } of Array.from(remaining.values()))
+            errors.push(`job ${idx}: ComfyUI unreachable for 10 min`);
           remaining.clear();
           break;
         }
@@ -298,7 +299,14 @@ export async function renderTrainingSamples(job: Job, opts: RenderOpts) {
       }
       if (remaining.size) await new Promise(res => setTimeout(res, 2000));
     }
-    return { ok: saved.length > 0, checkpoint, step, saved, pending: remaining.size, errors: errors.length ? errors : undefined };
+    return {
+      ok: saved.length > 0,
+      checkpoint,
+      step,
+      saved,
+      pending: remaining.size,
+      errors: errors.length ? errors : undefined,
+    };
   }
 
   // no direct saver in the workflow: poll for completion + pull the images into samples/ (bounded)
@@ -426,9 +434,7 @@ async function runRegenQueue(jobId: string) {
   try {
     while (q.pending.length) {
       const { step, server = null } = q.pending[0];
-      const batch = q.pending.filter(
-        p => p.step === step && (p.server ?? null) === server,
-      );
+      const batch = q.pending.filter(p => p.step === step && (p.server ?? null) === server);
       q.pending = q.pending.filter(p => !batch.includes(p));
       const indices = Array.from(new Set(batch.map(p => p.idx))).sort((a, b) => a - b);
       q.current = { step, indices, done: [], server };
@@ -456,15 +462,11 @@ async function runRegenQueue(jobId: string) {
 }
 
 // render the given slots of one step; each saved image replaces its slot's older file(s)
-async function renderSlots(
-  job: Job,
-  step: number,
-  indices: number[],
-  onSlotDone: (idx: number) => void,
-) {
+async function renderSlots(job: Job, step: number, indices: number[], onSlotDone: (idx: number) => void) {
   const { files } = await scanFolder(await jobFolder(job)).catch(() => ({ files: [] as any[] }));
   const hit = files.find(f => f.step === step);
-  if (!hit && step !== 0) throw new SampleError(`No checkpoint for step ${step.toLocaleString()} (was it deleted?)`, 404);
+  if (!hit && step !== 0)
+    throw new SampleError(`No checkpoint for step ${step.toLocaleString()} (was it deleted?)`, 404);
   const samplesFolder = await samplesFolderOf(job);
   return renderTrainingSamples(job, {
     checkpoint: hit?.path ?? null,
@@ -496,7 +498,8 @@ export async function missingSamples(job: Job) {
 
   const have = new Set((await jobSamples(job)).map(s => slotKey(s.step, s.idx)));
   const missing: RegenItem[] = [];
-  for (const step of steps) for (let idx = 0; idx < count; idx++) if (!have.has(slotKey(step, idx))) missing.push({ step, idx });
+  for (const step of steps)
+    for (let idx = 0; idx < count; idx++) if (!have.has(slotKey(step, idx))) missing.push({ step, idx });
   return {
     missing,
     checkpointSteps: files.filter(f => f.step !== null).map(f => f.step as number),

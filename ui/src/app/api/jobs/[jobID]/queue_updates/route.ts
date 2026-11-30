@@ -73,7 +73,34 @@ export async function POST(request: NextRequest, { params }: { params: { jobID: 
         const prompts = updates.sample_prompts.map((x: any) => String(x).trim()).filter(Boolean);
         // a prompt keeps its own size / seed / control image while its slot's text is unchanged
         const old: any[] = sample.samples ?? [];
-        if (prompts.length) set('sample_prompts', 'samples', prompts.map((p: string, i: number) => (old[i]?.prompt === p ? old[i] : { prompt: p })));
+        if (prompts.length)
+          set(
+            'sample_prompts',
+            'samples',
+            prompts.map((p: string, i: number) => (old[i]?.prompt === p ? old[i] : { prompt: p })),
+          );
+      }
+      // the Sample card's ComfyUI choices (model / TE / VAE / sampler / scheduler / strength / extra LoRAs)
+      const normComfy = (c: any) => {
+        const out: Record<string, any> = {};
+        for (const k of ['model', 'te', 'vae', 'sampler', 'scheduler']) out[k] = typeof c?.[k] === 'string' ? c[k] : '';
+        out.strength =
+          c?.strength !== null && c?.strength !== undefined && c?.strength !== '' && isFinite(Number(c.strength))
+            ? Number(c.strength)
+            : null;
+        const extras = (Array.isArray(c?.extra_loras) ? c.extra_loras : [])
+          .filter((l: any) => l && typeof l.name === 'string' && l.name.trim())
+          .map((l: any) => ({ name: l.name.trim(), strength: isFinite(Number(l.strength)) ? Number(l.strength) : 1 }));
+        if (extras.length) out.extra_loras = extras;
+        return out;
+      };
+      const c = body?.comfy;
+      if (c && typeof c === 'object' && !Array.isArray(c)) {
+        const next = normComfy(c);
+        if (JSON.stringify(next) !== JSON.stringify(normComfy(sample.comfy))) {
+          sample.comfy = next;
+          applied.push('comfy');
+        }
       }
       if ('defer_samples' in updates) set('defer_samples', 'defer_samples', !!updates.defer_samples);
       const num = (name: string, key: string) => {

@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { datasetHref } from '@/utils/datasets';
 import { Modal } from '@/components/Modal';
 import { TextInput, SelectInput, Checkbox, NumberInput } from '@/components/formInputs';
 import { apiClient } from '@/utils/api';
@@ -186,7 +187,7 @@ export default function SideBySideModal({ isOpen, onClose, datasets, onBuilt }: 
         {builtName && (
           <div className="text-sm text-green-400">
             Built.{' '}
-            <Link href={`/datasets/${builtName}`} className="underline">
+            <Link href={datasetHref(builtName)} className="underline">
               Open {builtName}
             </Link>{' '}
             to check the picks; rebuild with a photo left out if a crop is wrong (side_by_side_sources.json says which

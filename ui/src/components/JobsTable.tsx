@@ -14,12 +14,17 @@ import { openConfirm } from '@/components/ConfirmModal';
 import { deleteJob, getTotalSteps, getSavePoints, getNextSave, stopJob } from '@/utils/jobs';
 import { Tag, Trash2 } from 'lucide-react';
 import JobsExplorer, { setJobTags } from '@/components/jobs/JobsExplorer';
+import useSettings from '@/hooks/useSettings';
+import { datasetHref, datasetRelOfPath } from '@/utils/datasets';
+import SamplePreview from '@/components/jobs/SamplePreview';
+import SampleImageViewer from '@/components/SampleImageViewer';
 
 interface JobsTableProps {
   autoStartQueue?: boolean;
   onlyActive?: boolean;
   job_type?: string | null;
-  // DUAL BUILD: 'queue' = the GPU queues (Queue page), 'trainings' = the idle trainings' explorer
+  // DUAL BUILD: 'queue' = the GPU queues and every unfinished training (Unfinished page),
+  // 'trainings' = the completed trainings' explorer (Completed page)
   view?: 'queue' | 'trainings';
 }
 
@@ -27,8 +32,11 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
   const { jobs, status, refreshJobs } = useJobsList({ onlyActive, reloadInterval: 5000, job_type });
   const { queues, status: queueStatus, refreshQueues } = useQueueList();
   const { gpuList, isGPUInfoLoaded } = useGPUInfo();
+  const { settings } = useSettings();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteProgress, setDeleteProgress] = useState<{ done: number; total: number } | null>(null);
+  // DUAL BUILD: the sample image a training row's preview opened (the same preview the explorer has)
+  const [viewer, setViewer] = useState<{ path: string; set: string[]; job: Job } | null>(null);
 
   const refresh = () => {
     refreshJobs();
@@ -159,9 +167,9 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
           );
         }
         if (row.job_type === 'caption') {
-          let splits = row.job_ref.split(/[/\\]/);
-          const datasetPath = `${splits[splits.length - 1]}`;
-          href = `/datasets/${datasetPath}`;
+          // the dataset's path under the Datasets folder (datasets nest in group folders)
+          const datasetPath = datasetRelOfPath(row.job_ref ?? '', settings.DATASETS_FOLDER);
+          href = datasetHref(datasetPath);
           title = (
             <>
               <small className="opacity-50">CAPTION: </small> {datasetPath}
@@ -169,12 +177,21 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
           );
         }
         return (
-          <Link href={href} className="font-medium whitespace-nowrap">
-            {['running', 'stopping'].includes(row.status) ? (
-              <CgSpinner className="inline animate-spin mr-2 text-blue-400" />
-            ) : null}
-            {title}
-          </Link>
+          <div className="flex items-center gap-1.5">
+            {row.job_type === 'train' && (
+              <SamplePreview
+                jobId={row.id}
+                running={row.status === 'running'}
+                onOpenImage={(path, set) => setViewer({ path, set, job: row as Job })}
+              />
+            )}
+            <Link href={href} className="font-medium whitespace-nowrap">
+              {['running', 'stopping'].includes(row.status) ? (
+                <CgSpinner className="inline animate-spin mr-2 text-blue-400" />
+              ) : null}
+              {title}
+            </Link>
+          </div>
         );
       },
     },
@@ -299,8 +316,11 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
   // if job dict is populated, we are always loaded
   if (Object.keys(jobsDict).length > 0) isLoading = false;
 
-  // DUAL BUILD: the Queue page shows the GPU queues (and any non-training idle jobs), scrolling in
-  // its own area; the Trainings page shows the explorer, which never scrolls the page
+  // DUAL BUILD: the Unfinished page shows the GPU queues, then every training that isn't running or
+  // queued and isn't finished (stopped part way, never started, failed), then any non-training idle
+  // jobs, scrolling in its own area; the Completed page shows the explorer, which never scrolls the page
+  const idle = jobsDict['Idle']?.jobs ?? [];
+  const unfinished = idle.filter(j => j.job_type === 'train' && j.status !== 'completed');
   return (
     <div className={onlyActive ? undefined : 'flex flex-col h-full min-h-0'}>
       {(selectedIds.size > 0 || isDeleting) && (
@@ -420,6 +440,19 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
                 </div>
               );
             })}
+          {!onlyActive && unfinished.length > 0 && (
+            <div className="mb-6">
+              <div className="text-md flex px-4 py-1 rounded-t-lg bg-slate-700">
+                <div className="flex items-center space-x-2 flex-1 py-2">
+                  <h2 className="font-semibold text-gray-100">Not finished</h2>
+                  <span className="px-2 py-0.5 bg-gray-800 rounded-full text-xs text-gray-300">
+                    {unfinished.length}
+                  </span>
+                </div>
+              </div>
+              <UniversalTable columns={columns} rows={unfinished} isLoading={isLoading} onRefresh={refresh} />
+            </div>
+          )}
           {!onlyActive &&
             Object.keys(jobsDict).includes('Idle') &&
             jobsDict['Idle'].jobs.some(j => j.job_type !== 'train') && (
@@ -439,11 +472,11 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
             )}
         </div>
       )}
-      {/* DUAL BUILD: idle trainings live in the explorer (group tree, search, sortable columns) */}
+      {/* DUAL BUILD: completed trainings live in the explorer (group tree, search, sortable columns) */}
       {view === 'trainings' && !onlyActive && Object.keys(jobsDict).includes('Idle') && (
         <div className="flex-1 min-h-0 pb-2">
           <JobsExplorer
-            jobs={jobsDict['Idle'].jobs.filter(j => j.job_type === 'train')}
+            jobs={idle.filter(j => j.job_type === 'train' && j.status === 'completed')}
             selectedIds={selectedIds}
             toggleRow={toggleRow}
             setSelectedIds={setSelectedIds}
@@ -452,6 +485,24 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
           />
         </div>
       )}
+      {viewer && (
+        <SampleImageViewer
+          imgPath={viewer.path}
+          numSamples={viewer.set.length}
+          sampleImages={viewer.set}
+          sampleConfig={sampleConfigOf(viewer.job)}
+          onChange={p => setViewer(v => (p && v ? { ...v, path: p } : null))}
+          jobId={viewer.job.id}
+        />
+      )}
     </div>
   );
 }
+
+const sampleConfigOf = (job: Job): any => {
+  try {
+    return JSON.parse(job.job_config)?.config?.process?.[0]?.sample ?? null;
+  } catch {
+    return null;
+  }
+};

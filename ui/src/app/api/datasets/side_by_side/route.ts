@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { TOOLKIT_ROOT } from '@/paths';
 import { getDatasetsRoot } from '@/server/settings';
+import { resolveDataset } from '@/server/datasets';
 import { resolvePythonPath } from '../../../../../cron/pythonPath';
 
 export const runtime = 'nodejs';
@@ -20,11 +21,8 @@ interface Subject {
   description?: string;
 }
 
-// A top-level folder in the datasets root, or null. Names never carry separators or '..'.
-const datasetFolder = (root: string, name: unknown): string | null => {
-  if (typeof name !== 'string' || !name.trim() || /[\\/]/.test(name) || name.includes('..')) return null;
-  return path.join(root, name.trim());
-};
+// dual build: a dataset at any depth (its path under the Datasets folder), or null
+const datasetFolder = (name: unknown) => (typeof name === 'string' ? resolveDataset(name) : Promise.resolve(null));
 
 // Builds "subject next to a stranger" pictures into a new dataset with scripts/build_dop_side_by_side.py.
 export async function POST(request: Request) {
@@ -53,7 +51,7 @@ export async function POST(request: Request) {
 
   const args = ['-u', BUILDER];
   for (const s of subjects) {
-    const folder = datasetFolder(root, s?.dataset);
+    const folder = await datasetFolder(s?.dataset);
     const trigger = typeof s?.trigger === 'string' ? s.trigger.trim() : '';
     if (!folder || !fs.existsSync(folder)) {
       return NextResponse.json({ error: `Dataset not found: ${s?.dataset ?? ''}` }, { status: 400 });

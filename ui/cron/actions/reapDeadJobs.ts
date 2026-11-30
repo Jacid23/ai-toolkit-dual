@@ -9,7 +9,7 @@ import { Job } from '@prisma/client';
 // finds jobs whose PID is no longer alive, and reconciles their status so the
 // queue frees up on its own.
 
-const isPidAlive = (pid: number): boolean => {
+export const isPidAlive = (pid: number): boolean => {
   try {
     // signal 0 doesn't kill — it just probes existence.
     process.kill(pid, 0);

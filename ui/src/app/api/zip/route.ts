@@ -7,6 +7,7 @@ import archiver from 'archiver';
 import { getDatasetsRoot, getTrainingFolder } from '@/server/settings';
 import prisma from '@/server/prisma';
 import { META_DIR, jobRootOf } from '@/server/jobFolders';
+import { resolveDataset } from '@/server/datasets';
 
 export const runtime = 'nodejs'; // ensure Node APIs are available
 export const dynamic = 'force-dynamic'; // long-running, non-cached
@@ -47,11 +48,14 @@ async function collectFiles(dir: string, captionsOnly: boolean): Promise<string[
 
 async function zipDataset(datasetName: string, captionsOnly: boolean) {
   const datasetsRoot = await resolveSafe(await getDatasetsRoot());
-  // basename strips any path segments so the name can't escape the datasets root
+  // dual build: a dataset at any depth (its path under the Datasets folder, never outside it);
+  // the zip is named by its own folder
   const safeName = path.basename(datasetName);
   let folderPath: string;
   try {
-    folderPath = await resolveSafe(path.join(datasetsRoot, safeName));
+    const inside = await resolveDataset(datasetName);
+    if (!inside) throw new Error('outside the Datasets folder');
+    folderPath = await resolveSafe(inside);
   } catch {
     return NextResponse.json({ error: `Dataset '${datasetName}' not found` }, { status: 404 });
   }

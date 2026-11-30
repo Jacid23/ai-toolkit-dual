@@ -4,9 +4,12 @@ import Link from 'next/link';
 import { CgSpinner } from 'react-icons/cg';
 import useJobsList from '@/hooks/useJobsList';
 import { getNextSave, getTotalSteps } from '@/utils/jobs';
+import useSettings from '@/hooks/useSettings';
+import { datasetHref, datasetRelOfPath } from '@/utils/datasets';
 
 export default function ActiveJobWidget() {
   const { jobs } = useJobsList({ onlyActive: true, reloadInterval: 5000 });
+  const { settings } = useSettings();
 
   if (!jobs || jobs.length === 0) return null;
 
@@ -32,9 +35,10 @@ export default function ActiveJobWidget() {
               href = `/generate?job=${job.id}`;
             }
             if (job.job_type === 'caption') {
-              const splits = (job.job_ref ?? '').split(/[/\\]/);
-              label = splits[splits.length - 1] || job.name;
-              href = `/datasets/${label}`;
+              // the dataset's path under the Datasets folder (datasets nest in group folders)
+              const rel = datasetRelOfPath(job.job_ref ?? '', settings.DATASETS_FOLDER);
+              label = rel.split('/').pop() || job.name;
+              href = datasetHref(rel);
             }
 
             let statusColor = 'text-gray-400';

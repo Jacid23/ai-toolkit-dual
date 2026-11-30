@@ -3,13 +3,15 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiClient } from '@/utils/api';
+import { datasetHref } from '@/utils/datasets';
 
 // DUAL BUILD: per-dataset sample prompts. The dataset page picks which prompt group belongs
 // to the dataset (saved into the dataset folder); New Job loads that group's prompts into the
 // job's sample prompts whenever the dataset is picked.
 
-const datasetNameOf = (folderPath: string) =>
-  folderPath ? folderPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || '' : '';
+// a job's dataset folder_path goes to the server as is: it's resolved there to its dataset (at any
+// depth under the Datasets folder), and the reply carries the dataset's path for its page link
+const datasetNameOf = (folderPath: string) => (folderPath || '').trim();
 
 // dataset page: choose the dataset's sample-prompt group
 export default function DatasetPromptGroup({ datasetName }: { datasetName: string }) {
@@ -63,11 +65,11 @@ export default function DatasetPromptGroup({ datasetName }: { datasetName: strin
   );
 }
 
-type LinkedPrompts = { group: string; prompts: { name: string; text: string }[] };
+type LinkedPrompts = { group: string; prompts: { name: string; text: string }[]; rel: string };
 
 const fetchLinkedPrompts = async (datasetName: string): Promise<LinkedPrompts> => {
   const r = await apiClient.get(`/api/datasets/prompt_link?datasetName=${encodeURIComponent(datasetName)}`);
-  return { group: r.data?.group || '', prompts: r.data?.prompts ?? [] };
+  return { group: r.data?.group || '', prompts: r.data?.prompts ?? [], rel: r.data?.rel || '' };
 };
 
 // New Job only (never edit / clone / Live Edit, which keep the job's own prompts): the dataset's
@@ -90,12 +92,12 @@ export function DatasetPromptAutoLoad({
   currentPrompts: string[];
   onLoadPrompts: (samples: { prompt: string }[]) => void;
 }) {
-  const [linked, setLinked] = useState<LinkedPrompts>({ group: '', prompts: [] });
+  const [linked, setLinked] = useState<LinkedPrompts>({ group: '', prompts: [], rel: '' });
   const datasetName = datasetNameOf(folderPath);
 
   useEffect(() => {
     if (!datasetName) {
-      setLinked({ group: '', prompts: [] });
+      setLinked({ group: '', prompts: [], rel: '' });
       return;
     }
     fetchLinkedPrompts(datasetName)
@@ -132,7 +134,7 @@ export function DatasetPromptAutoLoad({
       ) : (
         'No sample prompts set for this dataset. '
       )}
-      <Link href={`/datasets/${encodeURIComponent(datasetName)}`} className="text-blue-400 hover:underline">
+      <Link href={datasetHref(linked.rel || datasetName)} className="text-blue-400 hover:underline">
         {group ? 'Change' : 'Set'} on the dataset page
       </Link>
     </p>

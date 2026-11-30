@@ -186,7 +186,11 @@ export default function SampleImages({ job }: SampleImagesProps) {
     }
     for (let i = 0; i < loose.length; i += numSamples) {
       const chunk = loose.slice(i, i + numSamples);
-      out.push({ key: chunk[0], step: null, slots: chunk.map((p, idx) => ({ path: p, step: null, idx, missing: false })) });
+      out.push({
+        key: chunk[0],
+        step: null,
+        slots: chunk.map((p, idx) => ({ path: p, step: null, idx, missing: false })),
+      });
     }
     return out;
   }, [sampleImages, numSamples, missingSet]);
@@ -410,6 +414,13 @@ export default function SampleImages({ job }: SampleImagesProps) {
   // Inline style instead of Tailwind grid-cols-N classes — Tailwind only ships grid-cols-1..12,
   // so class-based columns silently break for larger sample counts.
   const gridCols = Math.max(numSamples, 3);
+  // one prompt slot across every step: what a column checkbox ticks (as the row checkbox does for a step)
+  const colCount = useMemo(() => Math.max(gridCols, ...rows.map(r => r.slots.length)), [rows, gridCols]);
+  const colKeys = useMemo(() => {
+    const cols: string[][] = Array.from({ length: colCount }, () => []);
+    for (const row of rows) for (const s of row.slots) if (s.path || s.missing) cols[s.idx]?.push(keyOfSlot(s));
+    return cols;
+  }, [rows, colCount]);
 
   const sampleConfig = useMemo(() => {
     if (job?.job_config) {
@@ -454,86 +465,128 @@ export default function SampleImages({ job }: SampleImagesProps) {
 
   return (
     <div ref={scrollParentCallback} className="absolute top-[80px] left-0 right-0 bottom-0 overflow-y-auto">
-      {showBar && (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-gray-800 bg-gray-950/95 px-2 py-1.5 text-xs text-gray-300">
-          {selectedSet.size > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-gray-200">{selectedSet.size} selected</span>
-              <button
-                type="button"
-                onClick={regenerateSelected}
-                className="flex items-center gap-1 rounded bg-blue-700 px-2 py-0.5 text-white hover:bg-blue-600"
-                title="Re-render the selected samples on ComfyUI with the job's current prompts and settings"
-              >
-                <RefreshCw className="w-3 h-3" /> Regenerate selected
-              </button>
-              {selectedFiles.length > 0 && (
-                <button type="button" onClick={deleteSelected} className="rounded bg-gray-800 px-2 py-0.5 hover:bg-red-800">
-                  Delete {selectedFiles.length}
+      <div className="sticky top-0 z-10 bg-gray-950/95">
+        {showBar && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-gray-800 px-2 py-1.5 text-xs text-gray-300">
+            {selectedSet.size > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-gray-200">{selectedSet.size} selected</span>
+                <button
+                  type="button"
+                  onClick={regenerateSelected}
+                  className="flex items-center gap-1 rounded bg-blue-700 px-2 py-0.5 text-white hover:bg-blue-600"
+                  title="Re-render the selected samples on ComfyUI with the job's current prompts and settings"
+                >
+                  <RefreshCw className="w-3 h-3" /> Regenerate selected
                 </button>
-              )}
-              <button type="button" onClick={clearSelection} className="rounded bg-gray-800 px-2 py-0.5 hover:bg-gray-700">
-                Clear
-              </button>
-            </div>
-          )}
-          {missingList.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-amber-400">
-                {missingList.length} sample{missingList.length === 1 ? '' : 's'} missing
+                {selectedFiles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={deleteSelected}
+                    className="rounded bg-gray-800 px-2 py-0.5 hover:bg-red-800"
+                  >
+                    Delete {selectedFiles.length}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearSelection}
+                  className="rounded bg-gray-800 px-2 py-0.5 hover:bg-gray-700"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+            {missingList.length > 0 && (
+              <div className="flex items-center gap-2">
+                <span className="text-amber-400">
+                  {missingList.length} sample{missingList.length === 1 ? '' : 's'} missing
+                </span>
+                <button
+                  type="button"
+                  onClick={selectMissing}
+                  className="rounded bg-gray-800 px-2 py-0.5 hover:bg-gray-700"
+                >
+                  Select missing
+                </button>
+                <button type="button" onClick={toggleShowMissing} className="text-gray-500 hover:text-gray-300">
+                  {showMissing ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            )}
+            {qs?.servers?.later && (
+              <label className="flex items-center gap-1.5 text-gray-400" title="ComfyUI new regenerations render on">
+                Render on
+                <select
+                  value={regen.server}
+                  onChange={e => regen.setServer(e.target.value === 'later' ? 'later' : 'main')}
+                  className="rounded border border-gray-700 bg-gray-900 px-1.5 py-0.5 text-gray-200"
+                >
+                  <option value="main">
+                    {qs.servers.labels?.main ?? 'Main'} ({hostOf(qs.servers.main)})
+                  </option>
+                  <option value="later">
+                    {qs.servers.labels?.later ?? 'Later'} ({hostOf(qs.servers.later)})
+                  </option>
+                </select>
+              </label>
+            )}
+            {regen.active && (
+              <div className="flex items-center gap-2 text-blue-300">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                {current
+                  ? `Rendering step ${current.step.toLocaleString()} (${current.done.length}/${current.indices.length})` +
+                    (qs?.servers?.later
+                      ? ` on ${
+                          (current.server === qs.servers.later ? qs.servers.labels?.later : qs.servers.labels?.main) ??
+                          hostOf(current.server ?? qs.servers.main)
+                        }`
+                      : '')
+                  : 'Starting'}
+                {qs && qs.pending.length > 0 && <span className="text-gray-400">· {qs.pending.length} queued</span>}
+                {qs && qs.pending.length > 0 && (
+                  <button type="button" onClick={regen.clear} className="text-gray-500 hover:text-gray-300">
+                    Clear queue
+                  </button>
+                )}
+              </div>
+            )}
+            {lastError && (
+              <span className="max-w-[480px] truncate text-red-400" title={(qs?.errors ?? []).join('\n') || lastError}>
+                {lastError}
               </span>
-              <button type="button" onClick={selectMissing} className="rounded bg-gray-800 px-2 py-0.5 hover:bg-gray-700">
-                Select missing
-              </button>
-              <button type="button" onClick={toggleShowMissing} className="text-gray-500 hover:text-gray-300">
-                {showMissing ? 'Hide' : 'Show'}
-              </button>
+            )}
+          </div>
+        )}
+        {rows.length > 0 && (
+          <div className="flex gap-1 border-b border-gray-800 py-1">
+            <div className="w-12 shrink-0" />
+            <div className="grid flex-1 gap-1" style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}>
+              {colKeys.map((keys, idx) => {
+                const checked = keys.length > 0 && keys.every(k => selectedSet.has(k));
+                return (
+                  <label
+                    key={idx}
+                    className={classNames(
+                      'flex items-center justify-center gap-1.5 text-[10px]',
+                      keys.length ? 'cursor-pointer text-gray-500 hover:text-gray-300' : 'invisible',
+                    )}
+                    title={`Select prompt ${idx + 1} at every step`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleKeys(keys, !checked)}
+                      className="h-3.5 w-3.5 cursor-pointer accent-blue-500"
+                    />
+                    Prompt {idx + 1}
+                  </label>
+                );
+              })}
             </div>
-          )}
-          {qs?.servers?.later && (
-            <label className="flex items-center gap-1.5 text-gray-400" title="ComfyUI new regenerations render on">
-              Render on
-              <select
-                value={regen.server}
-                onChange={e => regen.setServer(e.target.value === 'later' ? 'later' : 'main')}
-                className="rounded border border-gray-700 bg-gray-900 px-1.5 py-0.5 text-gray-200"
-              >
-                <option value="main">
-                  {qs.servers.labels?.main ?? 'Main'} ({hostOf(qs.servers.main)})
-                </option>
-                <option value="later">
-                  {qs.servers.labels?.later ?? 'Later'} ({hostOf(qs.servers.later)})
-                </option>
-              </select>
-            </label>
-          )}
-          {regen.active && (
-            <div className="flex items-center gap-2 text-blue-300">
-              <RefreshCw className="w-3 h-3 animate-spin" />
-              {current
-                ? `Rendering step ${current.step.toLocaleString()} (${current.done.length}/${current.indices.length})` +
-                  (qs?.servers?.later
-                    ? ` on ${
-                        (current.server === qs.servers.later ? qs.servers.labels?.later : qs.servers.labels?.main) ??
-                        hostOf(current.server ?? qs.servers.main)
-                      }`
-                    : '')
-                : 'Starting'}
-              {qs && qs.pending.length > 0 && <span className="text-gray-400">· {qs.pending.length} queued</span>}
-              {qs && qs.pending.length > 0 && (
-                <button type="button" onClick={regen.clear} className="text-gray-500 hover:text-gray-300">
-                  Clear queue
-                </button>
-              )}
-            </div>
-          )}
-          {lastError && (
-            <span className="max-w-[480px] truncate text-red-400" title={(qs?.errors ?? []).join('\n') || lastError}>
-              {lastError}
-            </span>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
       <div className="pb-4">
         {PageInfoContent}
         {rows.length > 0 && scrollParent && (
@@ -561,7 +614,9 @@ export default function SampleImages({ job }: SampleImagesProps) {
                 <div className="flex gap-1 pb-1">
                   <label
                     className="flex w-12 shrink-0 cursor-pointer flex-col items-center gap-1 pt-1 text-[10px] text-gray-500 hover:text-gray-300"
-                    title={row.step !== null ? `Select every sample of step ${row.step.toLocaleString()}` : 'Select row'}
+                    title={
+                      row.step !== null ? `Select every sample of step ${row.step.toLocaleString()}` : 'Select row'
+                    }
                   >
                     <input
                       type="checkbox"
@@ -573,7 +628,7 @@ export default function SampleImages({ job }: SampleImagesProps) {
                   </label>
                   <div
                     className="grid flex-1 gap-1"
-                    style={{ gridTemplateColumns: `repeat(${Math.max(gridCols, row.slots.length)}, minmax(0, 1fr))` }}
+                    style={{ gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))` }}
                   >
                     {row.slots.map(slot => {
                       const key = keyOfSlot(slot);

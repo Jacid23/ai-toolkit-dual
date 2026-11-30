@@ -125,7 +125,7 @@ export default function JobPage({ params }: { params: { jobID: string } }) {
   }
 
   // DUAL BUILD: back to the page the job is listed on: Queue while queued/running, else Trainings
-  const backTo = !job || ['queued', 'running', 'stopping'].includes(job.status) ? '/jobs' : '/trainings';
+  const backTo = job?.status === 'completed' ? '/trainings' : '/jobs';
 
   return (
     <>
@@ -146,7 +146,7 @@ export default function JobPage({ params }: { params: { jobID: string } }) {
             onRefresh={refreshJob}
             hideView
             afterDelete={() => {
-              redirect('/trainings');
+              redirect(backTo);
             }}
             autoStartQueue={true}
           />

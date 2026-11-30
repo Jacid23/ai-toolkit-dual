@@ -18,11 +18,15 @@ import CaptionMonitor from '@/components/CaptionMonitor';
 import { CreatableSelectInput } from '@/components/formInputs';
 import DatasetPromptGroup from '@/components/DatasetPromptLink';
 
-export default function DatasetPage({ params }: { params: { datasetName: string } }) {
+// DUAL BUILD: /datasets/<group>/<…>/<dataset>: a dataset at any depth, named by its path under the
+// Datasets folder ('Krea2/Lexi/A_l3xi_36')
+export default function DatasetPage({ params }: { params: { datasetName: string[] } }) {
   const [imgList, setImgList] = useState<{ img_path: string }[]>([]);
   const [isAutoCaptioning, setIsAutoCaptioning] = useState(false);
-  const usableParams = use(params as any) as { datasetName: string };
-  const datasetName = usableParams.datasetName;
+  const usableParams = use(params as any) as { datasetName: string[] | string };
+  const datasetName = (Array.isArray(usableParams.datasetName) ? usableParams.datasetName : [usableParams.datasetName])
+    .map(s => decodeURIComponent(s))
+    .join('/');
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const { settings, isSettingsLoaded } = useSettings();
   const [selectedImgPath, setSelectedImgPath] = useState<string | null>(null);
@@ -129,7 +133,10 @@ export default function DatasetPage({ params }: { params: { datasetName: string 
         <div className="min-w-0 flex-shrink">
           <h1 className="text-base sm:text-lg truncate">
             <span className="hidden sm:inline">Dataset: </span>
-            {datasetName}
+            {datasetName.includes('/') && (
+              <span className="text-gray-500">{datasetName.slice(0, datasetName.lastIndexOf('/') + 1)}</span>
+            )}
+            {datasetName.split('/').pop()}
           </h1>
         </div>
         <div className="flex-1"></div>

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import prisma from '@/server/prisma';
-import { getDatasetsRoot } from '@/server/settings';
+import { datasetRelOf, resolveDataset } from '@/server/datasets';
 import { promptOrderBy } from '@/server/promptLinks';
 
 // DUAL BUILD: link a dataset to a prompt group so New Job auto-fills its sample
@@ -10,16 +10,8 @@ import { promptOrderBy } from '@/server/promptLinks';
 // it travels with the dataset (no DB migration).
 const LINK_FILE = '.aitk_prompts.json';
 
-// Resolve a dataset (bare name or a folder path whose basename is the name) to a
-// direct child of the datasets root; rejects traversal and the root itself.
-async function resolveFolder(datasetName: string): Promise<string | null> {
-  if (typeof datasetName !== 'string' || !datasetName.trim()) return null;
-  const root = path.resolve(await getDatasetsRoot());
-  const name = path.basename(datasetName.trim());
-  const folder = path.resolve(root, name);
-  if (path.dirname(folder) !== root || folder === root) return null;
-  return folder;
-}
+// a dataset by its path under the Datasets folder, or a job's absolute folder_path inside it
+const resolveFolder = (datasetName: string) => resolveDataset(datasetName);
 
 export async function GET(request: NextRequest) {
   const folder = await resolveFolder(request.nextUrl.searchParams.get('datasetName') || '');
@@ -35,7 +27,8 @@ export async function GET(request: NextRequest) {
     const rows = await prisma.savedPrompt.findMany({ where: { group } as any, orderBy: promptOrderBy });
     prompts = rows.map((r: any) => ({ name: r.name, text: r.text }));
   }
-  return NextResponse.json({ group, prompts });
+  // rel: the dataset's path under the Datasets folder (for links to its page)
+  return NextResponse.json({ group, prompts, rel: await datasetRelOf(folder) });
 }
 
 export async function POST(request: NextRequest) {

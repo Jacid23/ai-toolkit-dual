@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, Ellipsis, Loader2, Plus, Star, X } from 'luc
 import { CompareData, CompareSettings } from '@/utils/compare';
 import { openPromptLibrary, usePromptLibrary } from '@/components/PromptLibraryModal';
 import ComfyWorkflowImport from '@/components/ComfyWorkflowImport';
+import ExtraLorasEditor from '@/components/ExtraLorasEditor';
 
 export interface ComfyInfo {
   ok: boolean;
@@ -386,6 +387,16 @@ export default function ComparePanel(p: Props) {
             <label className={labelCls}>Height</label>
             <input type="number" step="16" value={s.height} onChange={e => setSettings({ height: num(e.target.value) })} className={inputCls} />
           </div>
+        </div>
+        <div className="mt-3">
+          <label className={labelCls}>Extra LoRAs</label>
+          <ExtraLorasEditor
+            value={s.extraLoras}
+            onChange={v => setSettings({ extraLoras: v })}
+            options={p.comfy?.options?.loras}
+            inputClassName={inputCls}
+          />
+          <p className="mt-1 text-xs text-gray-500">Detailers and the like, applied with every checkpoint (and the base model).</p>
         </div>
         <div className="mt-3">
           <label className={labelCls}>Negative prompt</label>

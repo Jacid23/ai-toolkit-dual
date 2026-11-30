@@ -5,6 +5,7 @@ import { Checkbox, NumberInput, SelectInput, TextInput } from '@/components/form
 import { openQuickSetting } from '@/components/QuickSettingModal';
 import { apiClient } from '@/utils/api';
 import { ComfySampleSettings } from '@/types';
+import ExtraLorasEditor from '@/components/ExtraLorasEditor';
 
 // DUAL BUILD: on = this job's training samples render on ComfyUI (its own GPU) with the sample
 // workflow tied to that ComfyUI in Settings; off = the internal sampler. Size, steps, guidance,
@@ -45,7 +46,14 @@ const FIELDS = [
 
 const hostOf = (url: string) => url.replace(/^https?:\/\//, '').replace(/\/+$/, '');
 
-export default function ComfySampleToggle({ checked, onChange, settings, onSettingsChange, server, onServerChange }: Props) {
+export default function ComfySampleToggle({
+  checked,
+  onChange,
+  settings,
+  onSettingsChange,
+  server,
+  onServerChange,
+}: Props) {
   const [servers, setServers] = useState<Servers | null>(null);
   const [comfy, setComfy] = useState<ComfyInfo | null>(null);
   const [reload, setReload] = useState(0); // bumped after the workflow popup saves
@@ -70,7 +78,11 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
         const base = (await apiClient.get('/api/compare/comfy', { params: { server: pick } })).data as ComfyInfo;
         if (base.servers) setServers(base.servers);
         const wf = base.tiedWorkflow;
-        const full = base.ok && wf ? ((await apiClient.get('/api/compare/comfy', { params: { server: pick, workflow: wf } })).data as ComfyInfo) : base;
+        const full =
+          base.ok && wf
+            ? ((await apiClient.get('/api/compare/comfy', { params: { server: pick, workflow: wf } }))
+                .data as ComfyInfo)
+            : base;
         if (live) setComfy(full);
       } catch {
         if (live) setComfy({ ok: false, error: 'not reachable' });
@@ -93,7 +105,12 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
   const set = (patch: ComfySampleSettings) => onSettingsChange({ ...s, ...patch });
 
   // the picked ComfyUI's own workflow setting, set in a popup so the job form stays put
-  const workflowKey = resolved && resolved === servers?.main ? 'COMFY_SAMPLE_WORKFLOW' : resolved && resolved === servers?.later ? 'COMFY_LATER_WORKFLOW' : null;
+  const workflowKey =
+    resolved && resolved === servers?.main
+      ? 'COMFY_SAMPLE_WORKFLOW'
+      : resolved && resolved === servers?.later
+        ? 'COMFY_LATER_WORKFLOW'
+        : null;
   const setWorkflow = () => {
     if (!workflowKey || !resolved) return;
     const name = nameOf(resolved);
@@ -124,7 +141,12 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
       ? [{ value: servers.later, label: `${nameOf(servers.later)} (${hostOf(servers.later)})` }]
       : []),
     ...(pick && !['', servers?.main, servers?.later].includes(pick)
-      ? [{ value: pick, label: `${pick === 'main' || pick === 'later' ? nameOf(resolved) : hostOf(pick)}${known ? '' : ' (not in Settings)'}` }]
+      ? [
+          {
+            value: pick,
+            label: `${pick === 'main' || pick === 'later' ? nameOf(resolved) : hostOf(pick)}${known ? '' : ' (not in Settings)'}`,
+          },
+        ]
       : []),
   ];
 
@@ -140,7 +162,9 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
             onChange={v => onServerChange(v)}
             options={serverOptions}
           />
-          <p className={`text-xs mt-1 ${comfy && (!known || (comfy.ok && (!workflow || comfy.workflowError))) ? 'text-amber-400' : 'text-gray-500'}`}>
+          <p
+            className={`text-xs mt-1 ${comfy && (!known || (comfy.ok && (!workflow || comfy.workflowError))) ? 'text-amber-400' : 'text-gray-500'}`}
+          >
             {!known ? (
               `${hostOf(pick)} isn't one of the ComfyUIs in Settings any more: this job's samples will be skipped until you pick another.`
             ) : comfy === null ? (
@@ -161,7 +185,9 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
                     {setLink('change')}).{' '}
                   </>
                 ) : (
-                  <>No sample workflow set for {nameOf(resolved)} ({setLink('set workflow')}). </>
+                  <>
+                    No sample workflow set for {nameOf(resolved)} ({setLink('set workflow')}).{' '}
+                  </>
                 )}
                 {nameOf(resolved)} isn&apos;t running right now, which is fine until this job samples. If it isn&apos;t
                 running then, those samples are skipped (regenerate them from the Samples tab). Type names below, or
@@ -169,9 +195,9 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
               </>
             ) : (
               <>
-                Renders on {nameOf(resolved)} with <span className="text-gray-300">{workflow}</span> ({setLink('change')});
-                training doesn&apos;t pause for samples. Size, steps, guidance, seed and negative prompt below are sent to
-                ComfyUI.
+                Renders on {nameOf(resolved)} with <span className="text-gray-300">{workflow}</span> (
+                {setLink('change')}); training doesn&apos;t pause for samples. Size, steps, guidance, seed and negative
+                prompt below are sent to ComfyUI.
               </>
             )}
           </p>
@@ -218,6 +244,20 @@ export default function ComfySampleToggle({ checked, onChange, settings, onSetti
             placeholder="eg. 1.0"
             allowEmpty
           />
+        </div>
+      )}
+      {checked && (
+        <div className="pt-2">
+          <label className="block text-xs mb-1 mt-2 text-gray-300">Extra LoRAs</label>
+          <ExtraLorasEditor
+            value={s.extra_loras}
+            onChange={v => set({ extra_loras: v.length ? v : undefined })}
+            options={comfy?.options?.loras}
+            className="max-w-2xl"
+          />
+          <p className="text-xs text-gray-500 mt-1">
+            Detailers and the like, applied with the checkpoint on every sample (Samples tab regenerations too).
+          </p>
         </div>
       )}
     </div>

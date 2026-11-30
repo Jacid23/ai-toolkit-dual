@@ -4,6 +4,7 @@ import prisma from '@/server/prisma';
 import { getDataRoot, getDatasetsRoot, getTrainingFolder } from '@/server/settings';
 import { jobSamplePrompts } from '@/server/comfySamples';
 import { jobSamples } from '@/server/jobSamples';
+import { scanDatasets } from '@/server/datasets';
 
 // DUAL BUILD: what the Prompt Library shows around its prompts: which datasets link to each
 // group (the .aitk_prompts.json written by api/datasets/prompt_link) and the latest training
@@ -12,26 +13,20 @@ export const PROMPT_LINK_FILE = '.aitk_prompts.json';
 
 export const promptOrderBy = [{ sort_order: 'asc' }, { created_at: 'asc' }] as any;
 
+// every dataset at any depth (dataset = its path under the Datasets folder)
 export async function readDatasetLinks(): Promise<{ dataset: string; group: string }[]> {
   const root = await getDatasetsRoot();
-  let dirs: fs.Dirent[] = [];
-  try {
-    dirs = await fs.promises.readdir(root, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+  const { datasets } = await scanDatasets().catch(() => ({ datasets: [] as { path: string }[] }));
   const links = await Promise.all(
-    dirs
-      .filter(d => d.isDirectory() && !d.name.startsWith('.'))
-      .map(async d => {
-        try {
-          const raw = await fs.promises.readFile(path.join(root, d.name, PROMPT_LINK_FILE), 'utf-8');
-          const group = String(JSON.parse(raw)?.group || '').trim();
-          return group ? { dataset: d.name, group } : null;
-        } catch {
-          return null;
-        }
-      }),
+    datasets.map(async d => {
+      try {
+        const raw = await fs.promises.readFile(path.join(root, d.path, PROMPT_LINK_FILE), 'utf-8');
+        const group = String(JSON.parse(raw)?.group || '').trim();
+        return group ? { dataset: d.path, group } : null;
+      } catch {
+        return null;
+      }
+    }),
   );
   return links.filter(Boolean) as { dataset: string; group: string }[];
 }

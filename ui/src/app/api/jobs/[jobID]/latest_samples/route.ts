@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import fs from 'fs';
 import prisma from '@/server/prisma';
+import { scanFolder } from '@/server/compare';
 import { jobSamples } from '@/server/jobSamples';
 import { jobSamplePrompts } from '@/server/comfySamples';
 import { jobOutputFolder } from '@/server/jobFolders';
@@ -20,21 +20,19 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (step === null) return NextResponse.json({ step: null, samples: [] });
 
   const newest = new Map<number, (typeof all)[number]>();
-  for (const s of all) if (s.step === step && (!newest.has(s.idx) || s.ts > newest.get(s.idx)!.ts)) newest.set(s.idx, s);
+  for (const s of all)
+    if (s.step === step && (!newest.has(s.idx) || s.ts > newest.get(s.idx)!.ts)) newest.set(s.idx, s);
   const prompts = jobSamplePrompts(job);
 
-  // the newest LoRA's step (the _<step> in its name)
+  // the newest LoRA's step (read from inside each file: checkpoints are named _01, _02 …)
   let total = 0;
   try {
     total = Number(JSON.parse(job.job_config)?.config?.process?.[0]?.train?.steps) || 0;
   } catch {}
-  const names = await fs.promises.readdir(await jobOutputFolder(job)).catch(() => [] as string[]);
-  let lastLora = 0;
-  for (const n of names) {
-    if (!n.toLowerCase().endsWith('.safetensors')) continue;
-    const m = n.match(/_(\d+)\.safetensors$/i);
-    if (m) lastLora = Math.max(lastLora, parseInt(m[1], 10));
-  }
+  const { files } = await scanFolder(await jobOutputFolder(job)).catch(() => ({
+    files: [] as { step: number | null }[],
+  }));
+  const lastLora = Math.max(0, ...files.map(f => f.step ?? 0));
 
   return NextResponse.json({
     step,

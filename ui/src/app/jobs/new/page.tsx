@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { defaultJobConfig, defaultDatasetConfig, migrateJobConfig, withAllDualSettings } from './jobConfig';
 import { jobTypeOptions } from './options';
-import { JobConfig } from '@/types';
+import { GroupedSelectOption, JobConfig } from '@/types';
 import { objectCopy } from '@/utils/basic';
 import { useNestedState, setNestedValue } from '@/utils/hooks';
 import { SelectInput } from '@/components/formInputs';
@@ -43,7 +43,8 @@ export default function TrainingForm() {
   const { settings, isSettingsLoaded } = useSettings();
   const { gpuList, isGPUInfoLoaded } = useGPUInfo();
   const { datasets, status: datasetFetchStatus } = useDatasetList();
-  const [datasetOptions, setDatasetOptions] = useState<{ value: string; label: string }[]>([]);
+  // DUAL BUILD: datasets nest in group folders: the picker groups them under their folder
+  const [datasetOptions, setDatasetOptions] = useState<GroupedSelectOption[]>([]);
   const [showAdvancedView, setShowAdvancedView] = useState(false);
 
   const [jobConfig, setJobConfig] = useNestedState<JobConfig>(objectCopy(migrateJobConfig(defaultJobConfig)));
@@ -131,7 +132,9 @@ export default function TrainingForm() {
     openDefaultsApplied.current = true;
     const defaultArch = settings.DEFAULT_MODEL_ARCH;
     const arch =
-      defaultArch && modelArchs.some(a => a.name === defaultArch) ? defaultArch : jobConfig.config.process[0].model.arch;
+      defaultArch && modelArchs.some(a => a.name === defaultArch)
+        ? defaultArch
+        : jobConfig.config.process[0].model.arch;
     const saved = jobDefaults.defaults[arch];
     setJobConfig((prev: JobConfig) => {
       let next = arch !== prev.config.process[0].model.arch ? oemJobForArch(modelArchs, prev, arch) : prev;
@@ -187,10 +190,26 @@ export default function TrainingForm() {
     if (!isSettingsLoaded) return;
     if (datasetFetchStatus !== 'success') return;
 
-    const datasetOptions = datasets.map(name => ({ value: path.join(settings.DATASETS_FOLDER, name), label: name }));
+    // one group per folder ('' = straight in the Datasets folder); an option shows the dataset's own
+    // name, or its whole path when two groups hold a dataset of the same name
+    const base = (rel: string) => rel.split('/').pop() || rel;
+    const counts = new Map<string, number>();
+    datasets.forEach(rel => counts.set(base(rel), (counts.get(base(rel)) ?? 0) + 1));
+    const groups = new Map<string, { value: string; label: string }[]>();
+    for (const rel of datasets) {
+      const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+      if (!groups.has(folder)) groups.set(folder, []);
+      groups.get(folder)!.push({
+        value: path.join(settings.DATASETS_FOLDER, ...rel.split('/')),
+        label: (counts.get(base(rel)) ?? 0) > 1 ? rel : base(rel),
+      });
+    }
+    const datasetOptions: GroupedSelectOption[] = Array.from(groups.entries())
+      .sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b, undefined, { numeric: true })))
+      .map(([folder, options]) => ({ label: folder ? folder.split('/').join(' › ') : 'Datasets folder', options }));
     setDatasetOptions(datasetOptions);
 
-    if (datasetOptions.length > 0) {
+    if (datasets.length > 0) {
       const defaultDatasetPath = defaultDatasetConfig.folder_path;
       // Use functional updater so we check the *current* state, not a stale closure
       setJobConfig((prev: JobConfig) => {
@@ -275,7 +294,10 @@ export default function TrainingForm() {
         }
       })
       .catch(error => {
-        if (error.response?.status === 409) {
+        // DUAL BUILD: say why (a taken name, a folder that couldn't be moved, a running job)
+        if (error.response?.data?.error) {
+          alert(error.response.data.error);
+        } else if (error.response?.status === 409) {
           alert('Training name already exists. Please choose a different name.');
         } else {
           alert('Failed to save job. Please try again.');

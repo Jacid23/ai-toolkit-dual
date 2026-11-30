@@ -7,7 +7,8 @@ import { AsyncLocalStorage } from 'async_hooks';
 import YAML from 'yaml';
 import prisma from '@/server/prisma';
 import { jobOutputFolder } from '@/server/jobFolders';
-import type { CompareRun, CompareSettings, ScannedFile, ScannedRun } from '@/utils/compare';
+import type { CompareRun, CompareSettings, ExtraLora, ScannedFile, ScannedRun } from '@/utils/compare';
+import { activeExtraLoras } from '@/utils/compare';
 
 type RunCfg = Record<string, string | number | null>;
 
@@ -41,11 +42,18 @@ const stepFromMeta = (meta: Record<string, string> | null): number | null => {
   }
 };
 
-// trailing number in the name: _000003000 (AITK) or _3000 (renamed copies)
+// trailing number in the name, when it's a step: _000003000 (older AITK names) or _3000 (renamed
+// copies). dual build: AITK now numbers checkpoints by epoch, _02, _05 … (a step is never 1–3 digits here),
+// and the step is in the file's training_info, read first
 const stepFromName = (file: string): number | null => {
-  const m = path.parse(file).name.match(/_(\d+)$/);
+  const m = path.parse(file).name.match(/_(\d{4,})$/);
   return m ? parseInt(m[1], 10) : null;
 };
+
+// the step a LoRA file holds: its training_info metadata, else a step in its name
+export async function checkpointStep(file: string): Promise<number | null> {
+  return stepFromMeta(await readSafetensorsMeta(file)) ?? stepFromName(path.basename(file));
+}
 
 export async function scanFolder(folder: string): Promise<{ files: ScannedFile[]; outputName: string | null }> {
   const names = (await fs.promises.readdir(folder)).filter(f => f.toLowerCase().endsWith('.safetensors'));
@@ -66,7 +74,11 @@ export async function scanFolder(folder: string): Promise<{ files: ScannedFile[]
   };
 }
 
-const baseName = (p: string) => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+const baseName = (p: string) =>
+  (p || '')
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .pop() || '';
 
 // LR as a plain decimal (0.0001, never 1e-4)
 const fmtLr = (lr: any) => {
@@ -207,16 +219,28 @@ export async function serverLabel(url: string | null | undefined): Promise<strin
       .filter((d: any) => /cuda/i.test(d?.type ?? '') || /cuda/i.test(d?.name ?? ''))
       .map((d: any) => {
         const n = String(d?.name ?? '');
-        return n.match(/\b(\d{4})\b(\s*Ti)?/i)?.[0].replace(/\s+/g, ' ') ?? n.replace(/^cuda:\d+\s*/i, '').split(':')[0].trim();
+        return (
+          n.match(/\b(\d{4})\b(\s*Ti)?/i)?.[0].replace(/\s+/g, ' ') ??
+          n
+            .replace(/^cuda:\d+\s*/i, '')
+            .split(':')[0]
+            .trim()
+        );
       })
       .filter(Boolean);
     const counts = new Map<string, number>();
     for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
     if (counts.size) {
-      label = Array.from(counts).map(([n, c]) => (c > 1 ? `${c}× ${n}` : n)).join(' + ');
+      label = Array.from(counts)
+        .map(([n, c]) => (c > 1 ? `${c}× ${n}` : n))
+        .join(' + ');
       if (stored[url] !== label) {
         const value = JSON.stringify({ ...stored, [url]: label });
-        await prisma.settings.upsert({ where: { key: LABELS_KEY }, update: { value }, create: { key: LABELS_KEY, value } });
+        await prisma.settings.upsert({
+          where: { key: LABELS_KEY },
+          update: { value },
+          create: { key: LABELS_KEY, value },
+        });
       }
     }
   } catch {}
@@ -263,7 +287,11 @@ export function withComfyUrl<T>(url: string | null | undefined, fn: () => Promis
 
 export async function comfyFetch(pathname: string, init: RequestInit & { timeoutMs?: number } = {}) {
   const { timeoutMs = 15000, ...rest } = init;
-  return fetch((await getComfyUrl()) + pathname, { ...rest, signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' });
+  return fetch((await getComfyUrl()) + pathname, {
+    ...rest,
+    signal: AbortSignal.timeout(timeoutMs),
+    cache: 'no-store',
+  });
 }
 
 export async function comfyJson(pathname: string, init: RequestInit & { timeoutMs?: number } = {}) {
@@ -286,11 +314,13 @@ export async function objectInfo(classType: string): Promise<any> {
 
 export async function listWorkflows(): Promise<string[]> {
   const list: string[] = await comfyJson('/api/userdata?dir=workflows&recurse=true');
-  return list.filter(f => f.toLowerCase().endsWith('.json')).sort((a, b) => {
-    // API exports first: they are the only ones Compare can send
-    const api = (s: string) => (/\bapi\b/i.test(s) ? 0 : 1);
-    return api(a) - api(b) || a.localeCompare(b);
-  });
+  return list
+    .filter(f => f.toLowerCase().endsWith('.json'))
+    .sort((a, b) => {
+      // API exports first: they are the only ones Compare can send
+      const api = (s: string) => (/\bapi\b/i.test(s) ? 0 : 1);
+      return api(a) - api(b) || a.localeCompare(b);
+    });
 }
 
 export async function loadWorkflow(name: string): Promise<ApiPrompt> {
@@ -320,7 +350,9 @@ const isLink = (v: any): v is [string, number] =>
 export function isApiWorkflow(obj: any): obj is ApiPrompt {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj) || Array.isArray(obj.nodes)) return false;
   const nodes = Object.values(obj);
-  return nodes.length > 0 && nodes.every((n: any) => n && typeof n.class_type === 'string' && typeof n.inputs === 'object');
+  return (
+    nodes.length > 0 && nodes.every((n: any) => n && typeof n.class_type === 'string' && typeof n.inputs === 'object')
+  );
 }
 
 const LM_LORA = 'Lora Loader (LoraManager)';
@@ -371,7 +403,10 @@ function graph(api: ApiPrompt) {
     }
     return order;
   };
-  const inputsOf = (id: string) => Object.values(api[id]?.inputs ?? {}).filter(isLink).map(v => v[0]);
+  const inputsOf = (id: string) =>
+    Object.values(api[id]?.inputs ?? {})
+      .filter(isLink)
+      .map(v => v[0]);
   return {
     descendants: (id: string) => walk([id], x => consumers[x] ?? []).slice(1),
     ancestors: (ids: string[]) => walk(ids, inputsOf),
@@ -469,7 +504,18 @@ export async function analyzeWorkflow(source: ApiPrompt): Promise<WorkflowMap> {
       }
     }
 
-    return { lora, loraClass: api[lora].class_type, sampler, positive, negative, latent, latentDims, loader, samplerTargets, keep };
+    return {
+      lora,
+      loraClass: api[lora].class_type,
+      sampler,
+      positive,
+      negative,
+      latent,
+      latentDims,
+      loader,
+      samplerTargets,
+      keep,
+    };
   }
   throw new Error('Found a LoRA loader, but nothing it feeds reaches a sampler and an image output (Save/Preview).');
 }
@@ -509,7 +555,9 @@ export async function workflowOptions(api: ApiPrompt, map: WorkflowMap) {
     return Array.isArray(spec[1]?.options) ? spec[1].options : [];
   };
   const opts: Record<string, string[]> = {};
-  for (const [field, t] of Object.entries(map.loader)) if (t) opts[field] = await combo(api[t.node].class_type, t.input);
+  for (const [field, t] of Object.entries(map.loader))
+    if (t) opts[field] = await combo(api[t.node].class_type, t.input);
+  opts.loras = await combo('LoraLoader', 'lora_name'); // for Extra LoRAs
   opts.sampler = await combo('KSampler', 'sampler_name');
   opts.scheduler = await combo('KSampler', 'scheduler');
   return opts;
@@ -538,9 +586,43 @@ export async function comfyLoraName(loraClass: string, loraPath: string): Promis
     list.find(n => norm(n).endsWith('/' + tail2) || norm(n) === tail2) ??
     list.find(n => norm(n).split('/').pop() === parts[parts.length - 1].toLowerCase());
   if (!hit) {
-    throw new Error(`ComfyUI can't see ${loraPath}. Add its folder to ComfyUI's LoRA folders (extra_model_paths.yaml).`);
+    throw new Error(
+      `ComfyUI can't see ${loraPath}. Add its folder to ComfyUI's LoRA folders (extra_model_paths.yaml).`,
+    );
   }
   return hit;
+}
+
+// a name from ComfyUI's LoRA list as given, else matched by folder + file name like a checkpoint
+async function comfyListName(loaderClass: string, name: string): Promise<string> {
+  const list: string[] = (await objectInfo(loaderClass))?.input?.required?.lora_name?.[0] ?? [];
+  return list.includes(name) ? name : comfyLoraName(loaderClass, name);
+}
+
+// core loaders: one more loader per extra LoRA after AITK's, and whatever used AITK's loader's
+// MODEL / CLIP now uses the last one
+async function chainExtraLoras(api: ApiPrompt, after: string, extras: ExtraLora[]) {
+  const modelOnly = !('clip' in api[after].inputs);
+  const cls = modelOnly ? 'LoraLoaderModelOnly' : 'LoraLoader';
+  const users: { node: string; input: string; out: number }[] = [];
+  for (const [id, n] of Object.entries(api))
+    for (const [k, v] of Object.entries(n.inputs))
+      if (isLink(v) && v[0] === after && (v[1] === 0 || (!modelOnly && v[1] === 1)))
+        users.push({ node: id, input: k, out: v[1] });
+  let prev = after;
+  for (const [i, e] of extras.entries()) {
+    const id = `aitk_extra_${i + 1}`;
+    const lora_name = await comfyListName(cls, e.name);
+    api[id] = {
+      class_type: cls,
+      inputs: modelOnly
+        ? { model: [prev, 0], lora_name, strength_model: e.strength }
+        : { model: [prev, 0], clip: [prev, 1], lora_name, strength_model: e.strength, strength_clip: e.strength },
+      _meta: { title: `Extra LoRA ${i + 1}` },
+    };
+    prev = id;
+  }
+  for (const u of users) api[u.node].inputs[u.input] = [prev, u.out];
 }
 
 export async function buildPrompt(
@@ -555,7 +637,19 @@ export async function buildPrompt(
 
   const lora = api[map.lora].inputs;
   delete lora.lora_stack;
-  if (cell.loraPath === null) {
+  // extra LoRAs (detailers…) ride along: in LoRA Manager's own list, or as loaders chained after AITK's
+  const extras = activeExtraLoras(s.extraLoras);
+  const lmExtras = extras.map(e => ({ name: e.name, strength: e.strength, clipStrength: e.strength, active: true }));
+  if (cell.loraPath === null && extras.length) {
+    // base model: the checkpoint's slot stays empty, the extras still apply
+    if (map.loraClass === LM_LORA) {
+      lora.loras = { __value__: lmExtras };
+      lora.text = '';
+    } else {
+      lora.strength_model = 0;
+      if ('strength_clip' in lora) lora.strength_clip = 0;
+    }
+  } else if (cell.loraPath === null) {
     // base model, no LoRA (training baseline before the first save): wire the loader's
     // MODEL/CLIP consumers straight to what feeds the loader
     const outTypes: string[] = (await objectInfo(map.loraClass))?.output ?? ['MODEL', 'CLIP'];
@@ -580,23 +674,34 @@ export async function buildPrompt(
   } else if (map.loraClass === LM_LORA) {
     // LoRA Manager loads from its "loras" list; an absolute path that exists is always accepted,
     // so checkpoints a running training just saved work before the library rescans
-    lora.loras = { __value__: [{ name: cell.loraPath, strength: s.strength, clipStrength: s.strength, active: true }] };
+    lora.loras = {
+      __value__: [{ name: cell.loraPath, strength: s.strength, clipStrength: s.strength, active: true }, ...lmExtras],
+    };
     lora.text = '';
   } else {
     lora.lora_name = await comfyLoraName(map.loraClass, cell.loraPath);
     lora.strength_model = s.strength;
     if ('strength_clip' in lora) lora.strength_clip = s.strength;
   }
+  if (extras.length && map.loraClass !== LM_LORA && api[map.lora]) await chainExtraLoras(api, map.lora, extras);
 
   if (map.positive) api[map.positive].inputs.text = cell.prompt;
-  if (map.negative && map.negative !== map.positive && keep.has(map.negative)) api[map.negative].inputs.text = s.neg ?? '';
+  if (map.negative && map.negative !== map.positive && keep.has(map.negative))
+    api[map.negative].inputs.text = s.neg ?? '';
   if (map.latent && map.latentDims) {
     api[map.latent].inputs[map.latentDims.width] = s.width;
     api[map.latent].inputs[map.latentDims.height] = s.height;
     if ('batch_size' in api[map.latent].inputs) api[map.latent].inputs.batch_size = 1;
   }
-  const values: Record<string, any> = { seed: s.seed, steps: s.steps, cfg: s.cfg, sampler: s.sampler, scheduler: s.scheduler };
-  for (const t of map.samplerTargets) if (values[t.field] !== undefined && values[t.field] !== '') api[t.node].inputs[t.input] = values[t.field];
+  const values: Record<string, any> = {
+    seed: s.seed,
+    steps: s.steps,
+    cfg: s.cfg,
+    sampler: s.sampler,
+    scheduler: s.scheduler,
+  };
+  for (const t of map.samplerTargets)
+    if (values[t.field] !== undefined && values[t.field] !== '') api[t.node].inputs[t.input] = values[t.field];
   for (const field of ['model', 'te', 'vae'] as const) {
     const t = map.loader[field];
     if (t && s[field]) api[t.node].inputs[t.input] = s[field];
@@ -635,7 +740,8 @@ export function comfyErrorText(body: any): string {
   const parts: string[] = [];
   if (body?.error?.message) parts.push(body.error.message + (body.error.details ? `: ${body.error.details}` : ''));
   for (const [id, ne] of Object.entries<any>(body?.node_errors ?? {})) {
-    for (const e of ne?.errors ?? []) parts.push(`#${id} ${ne.class_type ?? ''}: ${e.message}${e.details ? ` (${e.details})` : ''}`);
+    for (const e of ne?.errors ?? [])
+      parts.push(`#${id} ${ne.class_type ?? ''}: ${e.message}${e.details ? ` (${e.details})` : ''}`);
   }
   return parts.join(' · ') || JSON.stringify(body).slice(0, 400);
 }

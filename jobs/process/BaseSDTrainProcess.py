@@ -2,6 +2,7 @@ import copy
 import glob
 import inspect
 import json
+import math
 import random
 import shutil
 from collections import OrderedDict
@@ -97,6 +98,9 @@ class BaseSDTrainProcess(BaseTrainProcess):
         self.step_num = 0
         self.start_step = 0
         self.epoch_num = 0
+        # DUAL BUILD: training batches drawn so far (reg batches not counted); checkpoints are named by
+        # the epoch this reaches. None until set from a resumed checkpoint or the train loop start.
+        self.batches_seen = None
         self.last_save_step = 0
         # start at 1 so we can do a sample at the start
         self.grad_accumulation_step = 1
@@ -544,6 +548,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
             'step': self.step_num,
             'epoch': self.epoch_num,
         })
+        if self.batches_seen is not None:
+            info['batches_seen'] = self.batches_seen
         return info
 
     def clean_up_saves(self):
@@ -642,8 +648,50 @@ class BaseSDTrainProcess(BaseTrainProcess):
     def end_step_hook(self):
         pass
 
+    def checkpoint_numbers(self):
+        # DUAL BUILD: the numbers already used by this job's checkpoints, <name>_05.safetensors …
+        pattern = re.compile(r'^' + re.escape(self.job.name) + r'(?:_LoRA)?_(\d{1,3})\.safetensors$')
+        names = os.listdir(self.save_root) if os.path.isdir(self.save_root) else []
+        return {int(m.group(1)) for n in names for m in [pattern.match(n)] if m}
+
+    def next_checkpoint_index(self):
+        # the number after the highest one in the job folder
+        return max(self.checkpoint_numbers(), default=0) + 1
+
+    def checkpoint_number(self):
+        # DUAL BUILD: checkpoints are named by epoch: a save at the end of epoch 5 is <name>_05, so
+        # saving at epochs 2, 5, 8 gives _02, _05, _08 (each file's step is in its training_info
+        # metadata). The epoch is the trainer's own count of batches drawn, rounded to the nearest
+        # epoch end, so a save a few steps off an epoch end (the epoch calculator estimates) still
+        # gets that epoch. If that number is taken (two saves in one epoch, or a final save part way
+        # into the next epoch) it's the epoch in progress, else the next free number.
+        used = self.checkpoint_numbers()
+        try:
+            per_epoch = len(self.data_loader) if self.data_loader is not None else 0
+        except TypeError:
+            per_epoch = 0
+        if not per_epoch or not self.batches_seen:
+            # nothing to count epochs by: save order
+            return max(used, default=0) + 1
+        epochs = self.batches_seen / per_epoch
+        nearest = max(1, math.floor(epochs + 0.5))
+        if nearest not in used:
+            return nearest
+        in_progress = max(1, math.ceil(epochs))
+        if in_progress not in used:
+            return in_progress
+        n = in_progress + 1
+        while n in used:
+            n += 1
+        return n
+
     def save(self, step=None):
         if not self.accelerator.is_main_process:
+            return
+        # DUAL BUILD: the final save (no step) at the step the last checkpoint already holds would be
+        # the same weights again under the next number: it's skipped
+        if step is None and self.last_save_step == self.step_num and self.next_checkpoint_index() > 1:
+            print_acc(f"Final save skipped: the last checkpoint already holds step {self.step_num}")
             return
         flush()
         if self.ema is not None:
@@ -653,11 +701,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
         if not os.path.exists(self.save_root):
             os.makedirs(self.save_root, exist_ok=True)
 
-        step_num = ''
-        if step is not None:
-            self.last_save_step = step
-            # zeropad 9 digits
-            step_num = f"_{str(step).zfill(9)}"
+        # DUAL BUILD: every save, the final one too, is named by its epoch (_02, _05 …); the step it
+        # holds is in its training_info metadata
+        self.last_save_step = step if step is not None else self.step_num
+        step_num = f"_{self.checkpoint_number():02d}"
 
         self.update_training_metadata()
         filename = f'{self.job.name}{step_num}.safetensors'
@@ -1039,6 +1086,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
             self.step_num = meta['training_info']['step']
             if 'epoch' in meta['training_info']:
                 self.epoch_num = meta['training_info']['epoch']
+            if 'batches_seen' in meta['training_info']:
+                self.batches_seen = int(meta['training_info']['batches_seen'])
             self.start_step = self.step_num
             print_acc(f"Found step {self.step_num} in metadata, starting from there")
 
@@ -1078,6 +1127,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 self.step_num = meta['training_info']['step']
                 if 'epoch' in meta['training_info']:
                     self.epoch_num = meta['training_info']['epoch']
+                if 'batches_seen' in meta['training_info']:
+                    self.batches_seen = int(meta['training_info']['batches_seen'])
                 self.start_step = self.step_num
                 print_acc(f"Found step {self.step_num} in metadata, starting from there")
 
@@ -2707,6 +2758,12 @@ class BaseSDTrainProcess(BaseTrainProcess):
 
 
         start_step_num = self.step_num
+        if self.batches_seen is None:
+            # DUAL BUILD: a fresh start counts from 0. A resume from a checkpoint saved before batches
+            # were counted estimates them from its step: every step draws gradient_accumulation
+            # batches, and with a reg dataset every other step draws reg batches instead.
+            per_step = self.train_config.gradient_accumulation * (0.5 if dataloader_reg is not None else 1)
+            self.batches_seen = int(round(self.step_num * per_step))
         did_first_flush = False
         flush_next = False
         # DUAL BUILD: re-read the step total each step so a live "+1 checkpoint"
@@ -2793,6 +2850,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                                     self.grad_accumulation_step = 0
                             with self.timer('get_batch'):
                                 batch = next(dataloader_iterator)
+                        self.batches_seen += 1
                     else:
                         batch = None
                     batch_list.append(batch)

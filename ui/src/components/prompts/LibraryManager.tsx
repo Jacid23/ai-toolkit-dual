@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { datasetHref } from '@/utils/datasets';
 import {
   Plus,
   Trash2,
@@ -19,6 +20,9 @@ import {
   Layers,
   FolderPlus,
   FolderInput,
+  Inbox as InboxIcon,
+  RefreshCw,
+  Copy,
 } from 'lucide-react';
 import { apiClient } from '@/utils/api';
 import { openConfirm } from '@/components/ConfirmModal';
@@ -44,6 +48,11 @@ import {
 type SavedPrompt = { id: string; name: string; text: string; group?: string; sort_order?: number };
 
 const ALL = '\u0000all';
+// DUAL BUILD: the inbox of caption sets Image Prompt Helper sent (api/prompts/inbox)
+const INBOX = '\u0000inbox';
+
+type InboxItem = { index: number; caption: string; image: string | null; file: string };
+type InboxSet = { set: string; created: number; trigger: string; engine: string; items: InboxItem[] };
 
 // in the popup, dataset / sample links open a new tab so the page underneath (New Job) stays put
 const LinkTarget = createContext<string | undefined>(undefined);
@@ -82,9 +91,16 @@ export function useLibraryEditor() {
       .get('/api/prompts/overview')
       .then(r => setOverview({ links: r.data?.links ?? [], samples: r.data?.samples ?? {}, images: r.data?.images ?? {} }))
       .catch(() => {});
+  const [inbox, setInbox] = useState<{ folder: string; sets: InboxSet[] } | null>(null);
+  const loadInbox = () =>
+    apiClient
+      .get('/api/prompts/inbox')
+      .then(r => setInbox({ folder: r.data?.folder ?? '', sets: r.data?.sets ?? [] }))
+      .catch(() => setInbox(i => i ?? { folder: '', sets: [] }));
   useEffect(() => {
     load();
     loadOverview();
+    loadInbox();
   }, []);
 
   const byGroup = useMemo(() => {
@@ -105,9 +121,10 @@ export function useLibraryEditor() {
 
   // pick the remembered group (or the first one) once prompts are in
   useEffect(() => {
-    if (prompts === null || (selected !== null && (selected === ALL || byGroup.has(selected)))) return;
+    const known = (g: string) => g === ALL || g === INBOX || byGroup.has(g);
+    if (prompts === null || (selected !== null && known(selected))) return;
     const saved = loadSelected();
-    setSelected(saved !== null && (saved === ALL || byGroup.has(saved)) ? saved : (groupNames[0] ?? ALL));
+    setSelected(saved !== null && known(saved) ? saved : (groupNames[0] ?? ALL));
   }, [prompts, byGroup, groupNames, selected]);
 
   const select = (g: string) => {
@@ -229,6 +246,23 @@ export function useLibraryEditor() {
     await loadOverview();
   };
 
+  // add a sent set's picked captions to a group, then open that group
+  const importSet = async (set: string, group: string, picks: number[]) => {
+    setError(null);
+    try {
+      const r = await apiClient.post('/api/prompts/inbox', { set, group, picks });
+      if (r.data?.error) setError(r.data.error);
+      await Promise.all([load(), loadOverview(), loadInbox()]);
+      setExtraGroups(gs => gs.filter(g => g !== group));
+      select(group.trim());
+      return r.data as { added: number; skipped: number };
+    } catch (e: any) {
+      setError(e?.response?.data?.error || 'Failed to import');
+      await loadInbox();
+      return null;
+    }
+  };
+
   const addGroup = (name: string) => {
     name = name.trim();
     setAddingGroup(false);
@@ -265,6 +299,9 @@ export function useLibraryEditor() {
     addGroup,
     uploadImage,
     clearImage,
+    inbox,
+    loadInbox,
+    importSet,
   };
 }
 
@@ -290,6 +327,16 @@ export default function LibraryManager({
       {/* group rail */}
       <aside className="md:w-64 flex-shrink-0 max-h-56 md:max-h-none overflow-y-auto bg-gray-900 rounded-lg p-2 flex flex-col">
         <RailItem active={selected === ALL && !q} onClick={() => lib.select(ALL)} icon={<Layers className="w-4 h-4" />} label="All prompts" count={lib.total} />
+        <RailItem
+          active={selected === INBOX && !q}
+          onClick={() => {
+            lib.select(INBOX);
+            lib.loadInbox();
+          }}
+          icon={<InboxIcon className="w-4 h-4" />}
+          label="Inbox"
+          count={lib.inbox?.sets.length ?? 0}
+        />
         <div className="flex items-center justify-between px-2 pt-4 pb-1">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Groups</span>
           <button type="button" title="New group" onClick={() => lib.setAddingGroup(true)} className={iconBtn}>
@@ -354,6 +401,8 @@ export default function LibraryManager({
             onMove={lib.movePrompt}
             onDelete={lib.deletePrompt}
           />
+        ) : selected === INBOX ? (
+          <InboxPanel lib={lib} />
         ) : selected !== null && byGroup.has(selected) ? (
           <GroupPanel
             key={selected}
@@ -388,6 +437,216 @@ export default function LibraryManager({
 }
 
 const sortPrompts = (a: SavedPrompt, b: SavedPrompt) => (a.sort_order ?? 0) - (b.sort_order ?? 0);
+
+// DUAL BUILD: the caption sets Image Prompt Helper sent (Batch → Send to aitk), newest first. Open a
+// set, untick what you don't want, pick the group (the set's trigger word if it had one) and Import:
+// each caption becomes a prompt with its image as the prompt's picture, and the set moves to the
+// inbox's imported\ folder. Captions already in that group are marked and left unticked.
+function InboxPanel({ lib }: { lib: LibraryEditor }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const sets = lib.inbox?.sets ?? [];
+  const refresh = async () => {
+    setRefreshing(true);
+    await lib.loadInbox();
+    setRefreshing(false);
+  };
+  useEffect(() => {
+    if (open && !sets.some(s => s.set === open)) setOpen(null);
+  }, [sets, open]);
+
+  return (
+    <div className="space-y-3">
+      <header className="sticky top-0 z-10 bg-gray-900 rounded-lg px-4 sm:px-5 py-4 shadow-[0_6px_12px_-6px_rgba(0,0,0,0.6)]">
+        <div className="flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <h2 className="text-xl font-semibold text-gray-100">Inbox</h2>
+            <div className="mt-1.5 text-xs text-gray-500 flex flex-wrap items-center gap-1">
+              Caption sets sent from Image Prompt Helper (Batch → Send to aitk) land in
+              <code className="rounded bg-gray-800 px-1.5 py-0.5 text-gray-300 break-all">{lib.inbox?.folder || '…'}</code>
+              {lib.inbox?.folder && (
+                <button
+                  type="button"
+                  title="Copy the folder path"
+                  onClick={() => navigator.clipboard?.writeText(lib.inbox!.folder).catch(() => {})}
+                  className={iconBtn}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <button type="button" onClick={refresh} disabled={refreshing} className={btnGhost}>
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+        </div>
+      </header>
+      {lib.inbox === null ? (
+        <div className="text-sm text-gray-500 p-6">Loading…</div>
+      ) : sets.length === 0 ? (
+        <EmptyState
+          title="Nothing waiting"
+          body="Caption a batch in Image Prompt Helper and press Send to aitk, then Refresh here."
+        />
+      ) : (
+        sets.map(s =>
+          open === s.set ? (
+            <InboxSetEditor key={s.set} set={s} lib={lib} onClose={() => setOpen(null)} />
+          ) : (
+            <button
+              key={s.set}
+              type="button"
+              onClick={() => setOpen(s.set)}
+              className="w-full text-left bg-gray-900 rounded-lg px-4 py-3 border border-transparent hover:border-gray-700 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-gray-100 truncate">
+                    {s.trigger || s.set}
+                    {s.trigger && <span className="ml-2 text-xs text-gray-500">{s.set}</span>}
+                  </div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    {s.items.length} caption{s.items.length === 1 ? '' : 's'}
+                    {s.engine && ` · ${s.engine === 'joy' ? 'JoyCaption' : s.engine === 'qwen' ? 'Qwen' : s.engine}`}
+                    {' · '}
+                    {new Date(s.created).toLocaleString()}
+                  </div>
+                </div>
+                <div className="hidden sm:flex gap-1">
+                  {s.items
+                    .filter(i => i.image)
+                    .slice(0, 6)
+                    .map(i => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        key={i.index}
+                        src={`/api/img/${encodeFilePathForUrl(i.image!)}?thumb=1`}
+                        alt=""
+                        loading="lazy"
+                        className="w-10 h-10 rounded object-cover ring-1 ring-gray-800"
+                      />
+                    ))}
+                </div>
+              </div>
+            </button>
+          ),
+        )
+      )}
+    </div>
+  );
+}
+
+function InboxSetEditor({ set, lib, onClose }: { set: InboxSet; lib: LibraryEditor; onClose: () => void }) {
+  const [group, setGroup] = useState(set.trigger);
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(set.items.map(i => i.index)));
+  const [busy, setBusy] = useState(false);
+  const g = group.trim();
+  const already = useMemo(
+    () => new Set((lib.byGroup.get(g) ?? []).map(p => normalizePrompt(p.text))),
+    [lib.byGroup, g],
+  );
+  const isDup = (i: InboxItem) => already.has(normalizePrompt(i.caption));
+  // a caption already in the chosen group starts unticked
+  useEffect(() => {
+    setPicked(new Set(set.items.filter(i => !isDup(i)).map(i => i.index)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g, set.set]);
+  const toggle = (index: number) =>
+    setPicked(p => {
+      const n = new Set(p);
+      if (n.has(index)) n.delete(index);
+      else n.add(index);
+      return n;
+    });
+  const allOn = set.items.every(i => picked.has(i.index));
+  const listId = `inbox-groups-${set.set}`;
+
+  return (
+    <div className="bg-gray-900 rounded-lg border border-gray-700">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-gray-800">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-medium text-gray-100 truncate">{set.trigger || set.set}</div>
+          <div className="text-xs text-gray-500">
+            {picked.size} of {set.items.length} picked
+          </div>
+        </div>
+        <label className="flex items-center gap-2 text-sm text-gray-300">
+          Group
+          <input
+            list={listId}
+            value={group}
+            onChange={e => setGroup(e.target.value)}
+            placeholder="eg. Achu"
+            className={`${inputCls} py-1.5 w-44`}
+          />
+          <datalist id={listId}>
+            {lib.namedGroups.map(n => (
+              <option key={n} value={n} />
+            ))}
+          </datalist>
+        </label>
+        <button
+          type="button"
+          onClick={() => setPicked(allOn ? new Set() : new Set(set.items.map(i => i.index)))}
+          className={btnGhost}
+        >
+          {allOn ? 'Untick all' : 'Tick all'}
+        </button>
+        <button
+          type="button"
+          disabled={busy || !g || picked.size === 0}
+          onClick={async () => {
+            setBusy(true);
+            const r = await lib.importSet(set.set, g, Array.from(picked));
+            setBusy(false);
+            if (r) onClose();
+          }}
+          className={btnPrimary}
+        >
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Import {picked.size}
+        </button>
+        <button type="button" onClick={onClose} className={btnGhost}>
+          Close
+        </button>
+      </div>
+      <div className="divide-y divide-gray-800">
+        {set.items.map(i => {
+          const dup = isDup(i);
+          return (
+            <label key={i.index} className="flex gap-3 px-4 py-3 cursor-pointer hover:bg-gray-800/40">
+              <input
+                type="checkbox"
+                checked={picked.has(i.index)}
+                onChange={() => toggle(i.index)}
+                className="mt-1 cursor-pointer accent-blue-500"
+              />
+              {i.image ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={`/api/img/${encodeFilePathForUrl(i.image)}?thumb=1`}
+                  alt=""
+                  loading="lazy"
+                  className="w-24 h-24 rounded object-cover ring-1 ring-gray-800 flex-shrink-0"
+                />
+              ) : (
+                <div className="w-24 h-24 rounded bg-gray-950 ring-1 ring-gray-800 flex items-center justify-center text-gray-600 flex-shrink-0">
+                  <ImageOff className="w-5 h-5" />
+                </div>
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="text-[11px] text-gray-500 truncate">
+                  {i.file}
+                  {dup && <span className="ml-2 text-amber-400/90">already in {g}</span>}
+                </div>
+                <p className="mt-1 text-sm text-gray-300 leading-relaxed whitespace-pre-wrap break-words">{i.caption}</p>
+              </div>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function RailItem({
   active,
@@ -545,7 +804,8 @@ function GroupPanel({
 
   return (
     <div className="space-y-3">
-      <header className="bg-gray-900 rounded-lg px-4 sm:px-5 py-4">
+      {/* DUAL BUILD: the header (Add prompt) stays at the top while the prompts scroll under it */}
+      <header className="sticky top-0 z-10 bg-gray-900 rounded-lg px-4 sm:px-5 py-4 shadow-[0_6px_12px_-6px_rgba(0,0,0,0.6)]">
         <div className="flex items-start gap-3">
           <div className="flex-1 min-w-0">
             {renaming ? (
@@ -588,7 +848,7 @@ function GroupPanel({
                     <Link
                       key={d}
                       target={linkTarget}
-                      href={`/datasets/${encodeURIComponent(d)}`}
+                      href={datasetHref(d)}
                       className="inline-flex items-center gap-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 px-1.5 py-0.5"
                     >
                       <Database className="w-3 h-3" />
@@ -777,10 +1037,16 @@ function PromptCard({
   const moveTargets = [...groups.filter(g => g !== current), ...(current ? [UNGROUPED] : [])];
 
   return (
-    <div className="group/card bg-gray-900 rounded-lg flex overflow-hidden border border-transparent hover:border-gray-800 transition-colors">
+    // DUAL BUILD: no overflow clipping while editing, so the Save row can stick to the bottom of the
+    // view (a clipping card would hold it in place); the gutter rounds its own corners instead
+    <div
+      className={`group/card bg-gray-900 rounded-lg flex border border-transparent hover:border-gray-800 transition-colors ${
+        editing ? '' : 'overflow-hidden'
+      }`}
+    >
       {/* slot gutter */}
       {(slot !== undefined || reorder) && (
-        <div className="w-12 flex-shrink-0 flex flex-col items-center gap-1 py-3 bg-gray-950/40 border-r border-gray-800">
+        <div className="w-12 flex-shrink-0 flex flex-col items-center gap-1 py-3 bg-gray-950/40 border-r border-gray-800 rounded-l-lg">
           {slot !== undefined && (
             <div className="text-center leading-none">
               <div className="text-[9px] uppercase tracking-wider text-gray-500">Slot</div>
@@ -840,7 +1106,8 @@ function PromptCard({
               rows={Math.min(12, Math.max(4, Math.ceil(text.length / 90) + 1))}
               className={`${inputCls} leading-relaxed resize-y`}
             />
-            <div className="flex items-center gap-2">
+            {/* DUAL BUILD: Save / Cancel stay in view at the bottom while a long prompt is edited */}
+            <div className="sticky bottom-0 z-10 -mx-4 px-4 py-2 -mb-3 bg-gray-900 rounded-b-lg border-t border-gray-800 flex items-center gap-2">
               <button type="button" disabled={busy || !text.trim()} onClick={save} className={btnPrimary}>
                 <Check className="w-4 h-4" /> {prompt.id ? 'Save' : 'Add'}
               </button>

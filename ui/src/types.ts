@@ -256,6 +256,8 @@ export interface ComfySampleSettings {
   sampler?: string;
   scheduler?: string;
   strength?: number;
+  // more LoRAs (detailers…) applied with the checkpoint on every sample; name = ComfyUI's LoRA list name
+  extra_loras?: { name: string; strength: number }[];
 }
 
 export interface SampleConfig {
@@ -382,7 +384,7 @@ export interface CaptionProcessConfig {
     vision_bf16?: boolean;
     video_fps?: number;
     system_prompt?: string;
-  }
+  };
 }
 
 export interface CaptionConfigObject {

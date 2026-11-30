@@ -1,5 +1,6 @@
 import processQueue from './actions/processQueue';
 import reapDeadJobs from './actions/reapDeadJobs';
+import drainShutdown from './actions/drainShutdown';
 import prisma from './prisma';
 
 // Journal mode for the main sqlite db. WAL keeps readers from blocking while
@@ -71,6 +72,7 @@ class CronWorker {
   }
 
   async loop() {
+    if (await drainShutdown()) return;
     // reconcile crashed/dead jobs first so the queue sees freed state this tick
     await reapDeadJobs();
     await processQueue();

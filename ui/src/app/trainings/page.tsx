@@ -1,7 +1,7 @@
 'use client';
 
-// DUAL BUILD: the trainings that aren't queued or running (completed, stopped, failed), in the Jobs
-// explorer. The GPU queues are on the Queue page (/jobs).
+// DUAL BUILD: the completed trainings, in the Jobs explorer. Everything not finished (running,
+// queued, stopped part way, never started, failed) is on the Unfinished page (/jobs).
 import JobsTable from '@/components/JobsTable';
 import { TopBar, MainContent } from '@/components/layout';
 import Link from 'next/link';
@@ -11,7 +11,7 @@ export default function Trainings() {
     <>
       <TopBar>
         <div>
-          <h1 className="text-base sm:text-lg">Trainings</h1>
+          <h1 className="text-base sm:text-lg">Completed</h1>
         </div>
         <div className="flex-1"></div>
         <div>
