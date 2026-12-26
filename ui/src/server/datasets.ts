@@ -36,15 +36,28 @@ export async function datasetRelOf(abs: string): Promise<string> {
   return full.startsWith(root + path.sep) ? toRel(root, full) : '';
 }
 
+// what an entry is, following symlinks (and Windows junctions); a broken link is neither
+async function entryKind(dir: string, e: fs.Dirent): Promise<'dir' | 'file' | null> {
+  if (e.isDirectory()) return 'dir';
+  if (e.isFile()) return 'file';
+  if (!e.isSymbolicLink()) return null;
+  const stat = await fs.promises.stat(path.join(dir, e.name)).catch(() => null);
+  return stat?.isDirectory() ? 'dir' : stat?.isFile() ? 'file' : null;
+}
+
 export async function scanDatasets(): Promise<DatasetTree> {
   const root = path.resolve(await getDatasetsRoot());
   await fs.promises.mkdir(root, { recursive: true }).catch(() => {});
   const out: DatasetTree = { datasets: [], groups: [] };
-  const walk = async (dir: string, depth: number) => {
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
-    const images = entries.filter(e => e.isFile() && MEDIA.test(e.name) && !e.name.startsWith('.')).length;
-    const subdirs = entries.filter(e => e.isDirectory() && !SKIP_DIR(e.name));
-    const marked = entries.some(e => e.isFile() && e.name === GROUP_MARKER);
+  // parents: the real paths of the folders above, so a link back up the tree isn't walked in circles
+  const walk = async (dir: string, depth: number, parents: string[]) => {
+    const real = await fs.promises.realpath(dir).catch(() => dir);
+    if (parents.includes(real)) return;
+    const found = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+    const entries = await Promise.all(found.map(async e => ({ name: e.name, kind: await entryKind(dir, e) })));
+    const images = entries.filter(e => e.kind === 'file' && MEDIA.test(e.name) && !e.name.startsWith('.')).length;
+    const subdirs = entries.filter(e => e.kind === 'dir' && !SKIP_DIR(e.name));
+    const marked = entries.some(e => e.kind === 'file' && e.name === GROUP_MARKER);
     if (dir !== root) {
       if (images > 0 || (!subdirs.length && !marked)) {
         out.datasets.push({ path: toRel(root, dir), images });
@@ -53,9 +66,9 @@ export async function scanDatasets(): Promise<DatasetTree> {
       out.groups.push(toRel(root, dir));
     }
     if (depth >= MAX_DEPTH) return;
-    await Promise.all(subdirs.map(d => walk(path.join(dir, d.name), depth + 1)));
+    await Promise.all(subdirs.map(d => walk(path.join(dir, d.name), depth + 1, [...parents, real])));
   };
-  await walk(root, 0);
+  await walk(root, 0, []);
   const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
   out.datasets.sort((a, b) => byName(a.path, b.path));
   out.groups.sort(byName);

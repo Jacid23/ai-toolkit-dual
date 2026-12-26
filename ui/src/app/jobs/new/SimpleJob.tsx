@@ -1,6 +1,13 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
-import { ModelArch, quantizationOptions, defaultQtype, jobTypeOptions, SampleTags } from './options';
+import {
+  ModelArch,
+  quantizationOptions,
+  defaultQtype,
+  jobTypeOptions,
+  SampleTags,
+  getPromptBoxFormat,
+} from './options';
 import { useModelArchs } from '@/extensions/modelArchs';
 import { defaultCompileOptions, defaultDatasetConfig } from './jobConfig';
 import { GroupedSelectOption, JobConfig, SelectOption } from '@/types';
@@ -212,6 +219,8 @@ export default function SimpleJob({
   const modelArch = useMemo(() => {
     return modelArchs.find(a => a.name === jobConfig.config.process[0].model.arch) as ModelArch;
   }, [modelArchs, jobConfig.config.process[0].model.arch]);
+  // archs whose prompts carry boxes get the prompt box editor
+  const promptBoxFormat = getPromptBoxFormat(modelArch);
 
   const jobType = useMemo(() => {
     return jobTypeOptions.find(j => j.value === jobConfig.config.process[0].type);
@@ -1077,7 +1086,7 @@ export default function SimpleJob({
                     { value: 'automagic', label: 'Automagic' },
                     { value: 'automagic2', label: 'Automagic v2' },
                     { value: 'automagic3', label: 'Automagic v3' },
-                    { value: 'automagic4', label: 'Automagic v4' },
+                    { value: 'automagic5', label: 'Automagic v5' },
                     { value: 'prodigyopt', label: 'Prodigy' },
                     { value: 'prodigy8bit', label: 'Prodigy8Bit' },
                   ]}
@@ -1539,12 +1548,53 @@ export default function SimpleJob({
                 </div>
                 <div>
                   <Checkbox
+                    label="Signal Correction Noise"
+                    docKey={'train.do_signal_correction_noise'}
+                    className="pt-1"
+                    checked={jobConfig.config.process[0].train.do_signal_correction_noise || false}
+                    onChange={value => {
+                      let newValue = value == false ? undefined : value;
+                      setJobConfig(newValue, 'config.process[0].train.do_signal_correction_noise');
+                      if (!newValue) {
+                        setJobConfig(undefined, 'config.process[0].train.signal_correction_noise_scale');
+                      } else if (
+                        jobConfig.config.process[0].train.signal_correction_noise_scale === undefined ||
+                        jobConfig.config.process[0].train.signal_correction_noise_scale === null
+                      ) {
+                        setJobConfig(0.1, 'config.process[0].train.signal_correction_noise_scale');
+                      }
+                    }}
+                  />
+                  {jobConfig.config.process[0].train.do_signal_correction_noise && (
+                    <NumberInput
+                      label="Signal Correction Noise Scale"
+                      className="pt-2"
+                      value={jobConfig.config.process[0].train.signal_correction_noise_scale ?? 0.1}
+                      onChange={value => setJobConfig(value, 'config.process[0].train.signal_correction_noise_scale')}
+                      placeholder="eg. 0.1"
+                      min={0}
+                    />
+                  )}
+                </div>
+                <div>
+                  <Checkbox
                     label="Pool Datasets"
                     docKey={'train.pool_datasets'}
                     className="pt-1"
                     checked={jobConfig.config.process[0].train.pool_datasets || false}
                     onChange={value => {
                       setJobConfig(value ? true : undefined, 'config.process[0].train.pool_datasets');
+                    }}
+                  />
+                </div>
+                <div>
+                  <Checkbox
+                    label="Gradient Checkpointing"
+                    docKey={'train.gradient_checkpointing'}
+                    className="pt-1"
+                    checked={jobConfig.config.process[0].train.gradient_checkpointing ?? true}
+                    onChange={value => {
+                      setJobConfig(value, 'config.process[0].train.gradient_checkpointing');
                     }}
                   />
                 </div>
@@ -2213,7 +2263,7 @@ export default function SimpleJob({
                           </>
                         )}
 
-                        {modelArch?.additionalSections?.includes('ideogram_4_prompt') && (
+                        {promptBoxFormat && (
                           <div className="mt-2">
                             <button
                               type="button"
@@ -2226,6 +2276,7 @@ export default function SimpleJob({
                                     sample.height || sampleCfg.height,
                                   ),
                                   title: `Prompt #${i + 1}`,
+                                  format: promptBoxFormat,
                                   onApply: newPrompt =>
                                     setJobConfig(newPrompt, `config.process[0].sample.samples[${i}].prompt`),
                                 });

@@ -7,11 +7,11 @@ import path from 'path';
 //  - each is its files × num_repeats, doubled by Flip X and again by Flip Y
 //  - with buckets (the default) every item goes to the bucket its size and resolution give, and each
 //    bucket is batched on its own, its last batch padded to a full one: batches = Σ ceil(bucket / batch)
-//    (Pool Datasets buckets them all together); without buckets it's ceil(all items / batch)
+//    (Pool Datasets buckets them together, one pool per batch size); without buckets it's ceil(all items / batch)
 //  - regularization datasets don't count: they have their own loader, and they take every other step,
 //    so with one the main datasets advance on half the steps and an epoch takes twice as many
 //  - a step draws gradient_accumulation batches
-// Image sizes come from each folder's .aitk_size.json (the trainer's own cache), else the file header.
+// Image sizes come from each folder's .aitk_size.npz (the trainer's own cache), else the file header.
 
 // The trainer replaces each dataset's bucket_tolerance with the model's get_bucket_divisibility(), so
 // bucket sizes are multiples of this (from each model class; models on the old StableDiffusion class:
@@ -30,6 +30,7 @@ const BUCKET_DIVISIBILITY: Record<string, number> = {
   hidream: 16,
   hidream_o1: 32,
   ideogram4: 16,
+  'ideogram4.6': 16,
   iris3b: 16,
   krea2: 16,
   ltx2: 32,
@@ -44,6 +45,7 @@ const BUCKET_DIVISIBILITY: Record<string, number> = {
   minimax_h3_image: 32,
   p_h3_image: 32,
   moss_image: 16,
+  ostris_mgit: 32,
   nucleus_image: 32,
   omnigen2: 16,
   prx_pixel: 16,
@@ -57,6 +59,9 @@ const BUCKET_DIVISIBILITY: Record<string, number> = {
   flex2: 16,
   qwen25_omni: 16,
   qwen38: 32,
+  qwen35: 32,
+  qwen4: 32,
+  muse_glimmer: 28,
   sensenova_u16: 32,
   flux: 32,
   flex1: 32,
@@ -123,16 +128,42 @@ async function listMedia(root: string, exts: string[]): Promise<Media[]> {
   return out;
 }
 
-// .aitk_size.json keys are the path with the dataset folder cut off ("\sub\img.png"); match on a normalized form
+// one array of a numpy .npz (toolkit/size_database.py writes it with np.savez: a zip, nothing compressed)
+function npzArrays(b: Buffer): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  const end = b.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0) return out;
+  let at = b.readUInt32LE(end + 16);
+  for (let n = b.readUInt16LE(end + 10); n > 0; n--) {
+    if (b.readUInt32LE(at) !== 0x02014b50 || b.readUInt16LE(at + 10) !== 0) throw new Error('unsupported npz');
+    const size = b.readUInt32LE(at + 24);
+    const nameLen = b.readUInt16LE(at + 28);
+    const local = b.readUInt32LE(at + 42);
+    const name = b.toString('utf8', at + 46, at + 46 + nameLen).replace(/\.npy$/, '');
+    const start = local + 30 + b.readUInt16LE(local + 26) + b.readUInt16LE(local + 28);
+    const npy = b.subarray(start, start + size);
+    // npy: magic (6), version (2), header length (2 bytes in v1, 4 after), header, data
+    const header = npy[6] === 1 ? 10 + npy.readUInt16LE(8) : 12 + npy.readUInt32LE(8);
+    out.set(name, npy.subarray(header));
+    at += 46 + nameLen + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
+  }
+  return out;
+}
+
+// .aitk_size.npz keys are the path with the dataset folder cut off ("\sub\img.png"); match on a normalized form
 async function readSizeCache(root: string): Promise<Map<string, [number, number]>> {
   const map = new Map<string, [number, number]>();
   try {
-    const db = JSON.parse(await fs.promises.readFile(path.join(root, '.aitk_size.json'), 'utf8'));
-    for (const [k, v] of Object.entries(db)) {
-      if (k === '__version__' || !Array.isArray(v) || v.length < 2) continue;
-      const [w, h] = v as number[];
+    const db = npzArrays(await fs.promises.readFile(path.join(root, '.aitk_size.npz')));
+    const width = db.get('width')!; // int32 columns, one row per NUL-joined name
+    const height = db.get('height')!;
+    const names = db.get('names')!.toString('utf8').split('\0');
+    if (width.length !== names.length * 4 || height.length !== names.length * 4) return map;
+    names.forEach((k, i) => {
+      const w = width.readInt32LE(i * 4);
+      const h = height.readInt32LE(i * 4);
       if (w > 0 && h > 0) map.set(normKey(k), [w, h]);
-    }
+    });
   } catch {}
   return map;
 }
@@ -291,8 +322,8 @@ export async function POST(request: Request) {
     let hasReg = false;
     const counted = new Set<string>();
     const perDataset: Array<{ folder_path: string; resolution: number; is_reg: boolean; items: number; batches: number }> = [];
-    // bucket key -> items, one map per batched dataset (a single one when pooled)
-    const pooled = new Map<string, number>();
+    // bucket key -> items, one map per batched dataset (when pooled: one per batch size)
+    const pools = new Map<number, Map<string, number>>();
     let unbucketedItems = 0;
     let mainBatches = 0;
     const mainSplits = splits.filter(s => !s.cfg.is_reg);
@@ -319,7 +350,8 @@ export async function POST(request: Request) {
       }
       const tol = divisibility;
       const scale = Number(s.cfg.scale) || 1;
-      const buckets = usePool ? pooled : new Map<string, number>();
+      const buckets = (usePool && pools.get(dsBatch)) || new Map<string, number>();
+      if (usePool) pools.set(dsBatch, buckets);
       for (const f of files) {
         let key: string;
         if (s.cfg.square_crop) key = `${s.resolution}x${s.resolution}`;
@@ -342,9 +374,7 @@ export async function POST(request: Request) {
         perDataset.push({ folder_path: s.folder, resolution: s.resolution, is_reg: false, items, batches });
       } else perDataset.push({ folder_path: s.folder, resolution: s.resolution, is_reg: false, items, batches: 0 });
     }
-    // pooling needs every dataset on one batch size: a dataset-level one when set
-    const poolBatch = Math.max(1, Number(mainSplits.find(s => s.cfg.batch_size)?.cfg.batch_size) || batchSize);
-    if (usePool) for (const n of pooled.values()) mainBatches += Math.ceil(n / poolBatch);
+    for (const [size, buckets] of pools) for (const n of buckets.values()) mainBatches += Math.ceil(n / size);
     // without buckets the loader batches every dataset's items together
     if (unbucketedItems) mainBatches += Math.ceil(unbucketedItems / batchSize);
 
