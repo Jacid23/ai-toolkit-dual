@@ -22,10 +22,10 @@
     "@monaco-editor/react": "^4.7.0",
     "@prisma/client": "^6.3.1",
     "archiver": "^7.0.1",
-    "axios": "^1.7.9",
+    "axios": "^1.23.0",
     "classnames": "^2.5.1",
     "lucide-react": "^0.475.0",
-    "next": "^15.5.9",
+    "next": "^15.5.31",
     "node-cache": "^5.1.2",
     "prisma": "^6.3.1",
     "react": "^19.2.0",
@@ -37,7 +37,7 @@
     "react-virtuoso": "^4.18.7",
     "react-zoom-pan-pinch": "^4.0.3",
     "sqlite3": "^6.0.1",
-    "systeminformation": "^5.27.11",
+    "systeminformation": "^5.33.41",
     "uplot": "^1.6.32",
     "uuid": "^11.1.0",
     "yaml": "^2.7.0"
@@ -58,5 +58,14 @@
   "optionalDependencies": {
     "macstats": "^4.2.0"
   },
-  "prettier": "prettier-basic"
+  "prettier": "prettier-basic",
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.23"
+    },
+    "tar": "^8.2.1",
+    "archiver-utils": {
+      "glob": "^15.0.15"
+    }
+  }
 }
