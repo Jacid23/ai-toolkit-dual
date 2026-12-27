@@ -19,6 +19,7 @@ const OPTIMIZERS: Record<string, string> = {
   automagic2: 'A2',
   automagic3: 'A3',
   automagic4: 'A4',
+  automagic5: 'A5',
   prodigyopt: 'P',
   prodigy: 'P',
   prodigy8bit: 'P8',

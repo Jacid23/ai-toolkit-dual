@@ -1086,6 +1086,8 @@ export default function SimpleJob({
                     { value: 'automagic', label: 'Automagic' },
                     { value: 'automagic2', label: 'Automagic v2' },
                     { value: 'automagic3', label: 'Automagic v3' },
+                    // DUAL BUILD: DO NOT REMOVE v4. Upstream dropped it from this list (7283b799); it works here and is in use
+                    { value: 'automagic4', label: 'Automagic v4' },
                     { value: 'automagic5', label: 'Automagic v5' },
                     { value: 'prodigyopt', label: 'Prodigy' },
                     { value: 'prodigy8bit', label: 'Prodigy8Bit' },

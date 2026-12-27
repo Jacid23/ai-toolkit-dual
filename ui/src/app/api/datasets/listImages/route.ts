@@ -1,13 +1,8 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
-import zlib from 'zlib';
-import { promisify } from 'util';
 import { getDatasetsRoot } from '@/server/settings';
 import { resolveDataset } from '@/server/datasets';
-
-const brotliCompress = promisify(zlib.brotliCompress);
-const gzipCompress = promisify(zlib.gzip);
 
 export async function POST(request: Request) {
   const datasetsPath = await getDatasetsRoot();
@@ -43,26 +38,9 @@ export async function POST(request: Request) {
     const root = datasetFolder + path.sep;
     const result = imageFiles.map(imgPath => imgPath.slice(root.length));
 
-    // Compress the payload explicitly. Even after stripping the shared prefix these lists
-    // still gzip/brotli down substantially — a big win on slow connections and huge datasets.
-    // The browser decompresses transparently via Content-Encoding, so the client just parses JSON.
-    const json = JSON.stringify({ root, images: result });
-    const acceptEncoding = request.headers.get('accept-encoding') ?? '';
-
-    if (/\bbr\b/.test(acceptEncoding)) {
-      const body = await brotliCompress(json);
-      return new NextResponse(body as any, {
-        headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'br' },
-      });
-    }
-    if (/\bgzip\b/.test(acceptEncoding)) {
-      const body = await gzipCompress(json);
-      return new NextResponse(body as any, {
-        headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
-      });
-    }
-
-    return new NextResponse(json, { headers: { 'Content-Type': 'application/json' } });
+    // DUAL BUILD: sent uncompressed. Next (15.5.31) drops a route's own Content-Encoding header, so a
+    // body compressed here reaches the browser as unreadable bytes.
+    return NextResponse.json({ root, images: result });
   } catch (error) {
     console.error('Error finding images:', error);
     return NextResponse.json({ error: 'Failed to process request' }, { status: 500 });

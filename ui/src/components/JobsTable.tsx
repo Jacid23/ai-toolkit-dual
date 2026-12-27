@@ -381,6 +381,12 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
                 | undefined;
               const isRunning = Boolean(queue?.is_running || runningQueue);
               const activeQueue = runningQueue ?? queue;
+              // START switches on the queue of the next job waiting on this card: a split job waits in
+              // the combined queue ("0,1"), which this card's own queue would never start
+              const nextQueued = jobsDict[gpuKey].jobs
+                .filter(j => j.status === 'queued')
+                .sort((x, y) => x.queue_position - y.queue_position)[0];
+              const startKey = nextQueued?.gpu_ids ?? gpuKey;
               return (
                 <div key={gpuKey} className="mb-6">
                   <div
@@ -415,7 +421,7 @@ export default function JobsTable({ onlyActive = false, job_type = null, view = 
                           <span className="text-red-100 dark:text-red-400 mr-2">Queue Stopped</span>
                           <button
                             onClick={async () => {
-                              await startQueue(gpuKey);
+                              await startQueue(startKey);
                               refresh();
                             }}
                             className="ml-2 sm:ml-4 text-xs text-white bg-green-600 hover:bg-green-700 px-2 py-1 rounded"
