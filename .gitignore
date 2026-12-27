@@ -198,3 +198,6 @@ testing/.*
 /issue_review
 .dual_restart
 .dual_shutdown
+# tray launcher: built by dual/launcher/Build-Launcher.bat
+dual/AI-Toolkit-Dual.exe
+dual/logs/
