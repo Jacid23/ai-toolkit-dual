@@ -100,6 +100,17 @@ export async function POST(request: Request) {
           if (!r.ok) return NextResponse.json({ error: r.error }, { status: r.status });
         }
       }
+      // DUAL BUILD: changing a training's steps resets total_steps to them, so a job marked completed
+      // early (total_steps = the step it reached) can resume once more steps are added
+      const stepsOf = (cfg: any) => Number(cfg?.config?.process?.[0]?.train?.steps) || 0;
+      let oldSteps = 0;
+      try {
+        oldSteps = existing ? stepsOf(JSON.parse(existing.job_config)) : 0;
+      } catch {}
+      const newSteps = stepsOf(job_config);
+      if (existing?.job_type === 'train' && existing.total_steps != null && newSteps && newSteps !== oldSteps) {
+        extra['total_steps'] = newSteps;
+      }
       // Update existing training
       const training = await prisma.job.update({
         where: { id },

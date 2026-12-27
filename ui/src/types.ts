@@ -248,6 +248,12 @@ export interface SampleItem {
   ctrl_img_1?: string | null;
   ctrl_img_2?: string | null;
   ctrl_img_3?: string | null;
+  // DUAL BUILD: this prompt's own LoRAs (ComfyUI samples), on top of sample.comfy.extra_loras
+  extra_loras?: { name: string; strength: number }[];
+  // DUAL BUILD: this prompt's own aspect ratio ('2:3'… or 'auto' = its width × height) and size
+  // ('1k' / '2k' / '4k'); blank = the Sample card's
+  aspect_ratio?: string;
+  size?: string;
 }
 
 // DUAL BUILD: blank = the workflow's own value
@@ -275,6 +281,10 @@ export interface SampleConfig {
   sample_on_save?: boolean;
   width: number;
   height: number;
+  // DUAL BUILD: aspect ratio ('2:3'… or 'auto' / blank = width × height) + size ('1k' / '2k' / '4k'),
+  // as the "Aspect Ratio Size Selector" picks it; ComfyUI samples only
+  aspect_ratio?: string;
+  size?: string;
   prompts?: string[];
   samples: SampleItem[];
   neg: string;

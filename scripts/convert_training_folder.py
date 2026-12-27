@@ -354,8 +354,9 @@ def link_job(folder, plan, db, found):
             raise RuntimeError(f'another job is already named "{name}"')
         jid = str(uuid.uuid4())
         new_cfg = place({k: v for k, v in cfg.items() if k != 'aitk_job_id'})
-        steps = [int(m.group(1)) for f in os.listdir(folder)
-                 for m in [re.match(r'^' + re.escape(name) + r'_(\d+)\.safetensors$', f)] if m]
+        # the step inside each LoRA (their names are _01, _02 … by now, not steps)
+        steps = [s for f in os.listdir(folder) if f.endswith('.safetensors')
+                 for s in [saved_step(os.path.join(folder, f))] if s is not None]
         step = max(steps) if steps else 0
         total = ((new_cfg['config']['process'][0].get('train') or {}).get('steps')) or step
         plan.log(f'job   added "{name}" (completed, step {step}), save location {save_location or "(Training Folder)"}')
@@ -372,7 +373,15 @@ def link_job(folder, plan, db, found):
     # the folder's job_config carries its job id from now on
     cfg['aitk_job_id'] = jid
     if not plan.dry:
-        with open(os.path.join(meta, cfg_file), 'w', encoding='utf-8') as fh:
+        cfg_path = os.path.join(meta, cfg_file)
+        try:
+            fh = open(cfg_path, 'w', encoding='utf-8')
+        except PermissionError:
+            # a NAS share / Windows refuses to overwrite a file flagged hidden or read-only: replace it
+            os.chmod(cfg_path, 0o666)
+            os.remove(cfg_path)
+            fh = open(cfg_path, 'w', encoding='utf-8')
+        with fh:
             json.dump(place(cfg), fh, indent=2)
     proc = new_cfg['config']['process'][0]
     try:

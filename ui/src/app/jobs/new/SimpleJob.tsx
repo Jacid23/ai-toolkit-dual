@@ -40,6 +40,8 @@ import TextEncoderSelect, { supportsTextEncoderSelect } from '@/components/TextE
 import VaeSelect from '@/components/VaeSelect';
 import { DatasetPromptAutoLoad, loadDatasetPrompts } from '@/components/DatasetPromptLink';
 import ComfySampleToggle from '@/components/ComfySampleSelect';
+import ExtraLorasEditor from '@/components/ExtraLorasEditor';
+import { ASPECT_RATIOS, AUTO, DEFAULT_SIZE, SIZE_MULTIPLIERS, isRatio, resolveSize } from '@/utils/aspectSize';
 import ModelDownloadButton from '@/components/ModelDownloadButton';
 import { apiClient } from '@/utils/api';
 import { lastVersion, nameBase, settingsCode } from '@/utils/loraName';
@@ -101,6 +103,7 @@ export default function SimpleJob({
   }, [nameCode, autoName]);
   // every name ever used, for the "last: Lexi_v02" hint
   const [knownNames, setKnownNames] = useState<string[]>([]);
+  const [comfyLoras, setComfyLoras] = useState<string[] | undefined>(undefined); // for the prompts' own LoRAs
   useEffect(() => {
     if (!autoName) return;
     apiClient
@@ -241,6 +244,40 @@ export default function SimpleJob({
   const isAudioModel = !!(modelArch?.group === 'audio');
   // text-generating models: samples are media in, text out (no size)
   const isLlmModel = !!(modelArch?.group === 'llm');
+
+  // DUAL BUILD: ComfyUI samples size by aspect ratio + size (or 'auto' = width × height)
+  const sampleCfg0 = jobConfig.config.process[0].sample;
+  const comfySampling = !!(sampleCfg0.comfy_sample || sampleCfg0.comfy_workflow);
+  const jobRatio = isRatio(sampleCfg0.aspect_ratio) ? sampleCfg0.aspect_ratio : AUTO;
+  const jobSize = sampleCfg0.size && sampleCfg0.size in SIZE_MULTIPLIERS ? sampleCfg0.size : DEFAULT_SIZE;
+  const ratioOptions = [
+    { value: AUTO, label: 'Auto (width × height)' },
+    ...Object.keys(ASPECT_RATIOS).map(r => ({ value: r, label: r })),
+  ];
+  const sizeOptions = Object.keys(SIZE_MULTIPLIERS).map(k => ({ value: k, label: k }));
+  const pxText = (r: string, z: string) => {
+    const px = resolveSize(r, z, sampleCfg0.width, sampleCfg0.height);
+    return `${px.width} × ${px.height}`;
+  };
+  // ratio / size picked on the Sample card: width × height follow, so everything reading them agrees
+  const setJobRatioSize = (ratio: string, size: string) => {
+    const px = resolveSize(ratio, size, sampleCfg0.width, sampleCfg0.height);
+    setJobConfig(
+      { ...sampleCfg0, aspect_ratio: ratio, size, width: px.width, height: px.height },
+      'config.process[0].sample',
+    );
+  };
+  // a prompt's own ratio / size ('' = the Sample card's)
+  const setPromptSize = (i: number, key: 'aspect_ratio' | 'size', value: string) => {
+    const samples = objectCopy(sampleCfg0.samples);
+    if (!samples[i]) return;
+    if (value) samples[i][key] = value;
+    else delete samples[i][key];
+    setJobConfig(samples, 'config.process[0].sample.samples');
+  };
+  // a prompt's width / height count when it samples by pixels: internal sampler, or its ratio is Auto
+  const promptPixels = (s: { aspect_ratio?: string }) =>
+    !comfySampling || (s.aspect_ratio ? s.aspect_ratio === AUTO : jobRatio === AUTO);
 
   const taggedSampleArr: Record<string, any>[] | null = useMemo(() => {
     if (!modelArch) return null;
@@ -1954,6 +1991,7 @@ export default function SimpleJob({
                 onSettingsChange={value => setJobConfig(value, 'config.process[0].sample.comfy')}
                 server={jobConfig.config.process[0].sample.comfy_server}
                 onServerChange={value => setJobConfig(value, 'config.process[0].sample.comfy_server')}
+                onLoraOptions={setComfyLoras}
               />
               <Checkbox
                 label="Sample later"
@@ -2029,23 +2067,50 @@ export default function SimpleJob({
 
               {!isAudioModel && !isLlmModel && (
                 <div>
-                  <NumberInput
-                    label="Width"
-                    value={jobConfig.config.process[0].sample.width}
-                    onChange={value => setJobConfig(value, 'config.process[0].sample.width')}
-                    placeholder="eg. 1024"
-                    min={0}
-                    required
-                  />
-                  <NumberInput
-                    label="Height"
-                    value={jobConfig.config.process[0].sample.height}
-                    onChange={value => setJobConfig(value, 'config.process[0].sample.height')}
-                    placeholder="eg. 1024"
-                    className="pt-2"
-                    min={0}
-                    required
-                  />
+                  {comfySampling && (
+                    <>
+                      <SelectInput
+                        label="Aspect Ratio"
+                        value={jobRatio}
+                        onChange={value => setJobRatioSize(value, jobSize)}
+                        options={ratioOptions}
+                      />
+                      {jobRatio !== AUTO && (
+                        <>
+                          <SelectInput
+                            label="Size"
+                            className="pt-2"
+                            value={jobSize}
+                            onChange={value => setJobRatioSize(jobRatio, value)}
+                            options={sizeOptions}
+                          />
+                          <p className="pt-1 text-xs text-gray-500">→ {pxText(jobRatio, jobSize)}</p>
+                        </>
+                      )}
+                    </>
+                  )}
+                  {(!comfySampling || jobRatio === AUTO) && (
+                    <>
+                      <NumberInput
+                        label="Width"
+                        className={comfySampling ? 'pt-2' : undefined}
+                        value={jobConfig.config.process[0].sample.width}
+                        onChange={value => setJobConfig(value, 'config.process[0].sample.width')}
+                        placeholder="eg. 1024"
+                        min={0}
+                        required
+                      />
+                      <NumberInput
+                        label="Height"
+                        value={jobConfig.config.process[0].sample.height}
+                        onChange={value => setJobConfig(value, 'config.process[0].sample.height')}
+                        placeholder="eg. 1024"
+                        className="pt-2"
+                        min={0}
+                        required
+                      />
+                    </>
+                  )}
                   {isVideoModel && (
                     <div>
                       <NumberInput
@@ -2185,6 +2250,7 @@ export default function SimpleJob({
                       <div className="flex-1">
                         {modelArch?.sampleTags && taggedSampleArr && modelArchTagSections ? (
                           <>
+                            <div className="pt-2 text-xs font-medium text-gray-300">Prompt {i + 1}</div>
                             {modelArchTagSections.map((sampleTagSection, sti) => (
                               <div key={sti} className="grid w-full lg:grid-flow-col lg:auto-cols-fr gap-4 mt-2">
                                 {Object.entries(sampleTagSection).map(([tagKey, tag]) => (
@@ -2243,7 +2309,7 @@ export default function SimpleJob({
                           <>
                             {modelArch?.hasMultiLinePrompts ? (
                               <TextAreaInput
-                                label={`Prompt`}
+                                label={`Prompt ${i + 1}`}
                                 value={sample.prompt}
                                 onChange={value => setJobConfig(value, `config.process[0].sample.samples[${i}].prompt`)}
                                 placeholder="Enter prompt"
@@ -2252,7 +2318,7 @@ export default function SimpleJob({
                               />
                             ) : (
                               <TextAreaInput
-                                label={`Prompt`}
+                                label={`Prompt ${i + 1}`}
                                 value={sample.prompt}
                                 onChange={value => setJobConfig(value, `config.process[0].sample.samples[${i}].prompt`)}
                                 placeholder={isLlmModel ? 'blank = LLM Prompt' : 'Enter prompt'}
@@ -2292,7 +2358,29 @@ export default function SimpleJob({
                         )}
 
                         <div className="grid w-full lg:grid-flow-col lg:auto-cols-fr gap-4 mt-2">
-                          {!isAudioModel && !isLlmModel && (
+                          {comfySampling && !isAudioModel && !isLlmModel && (
+                            <SelectInput
+                              label="Ratio"
+                              value={sample.aspect_ratio ?? ''}
+                              onChange={value => setPromptSize(i, 'aspect_ratio', value)}
+                              options={[
+                                { value: '', label: `${jobRatio === AUTO ? 'Auto' : jobRatio} (default)` },
+                                ...ratioOptions,
+                              ]}
+                            />
+                          )}
+                          {comfySampling &&
+                            !isAudioModel &&
+                            !isLlmModel &&
+                            (isRatio(sample.aspect_ratio) || (!sample.aspect_ratio && jobRatio !== AUTO)) && (
+                              <SelectInput
+                                label="Size"
+                                value={sample.size ?? ''}
+                                onChange={value => setPromptSize(i, 'size', value)}
+                                options={[{ value: '', label: `${jobSize} (default)` }, ...sizeOptions]}
+                              />
+                            )}
+                          {!isAudioModel && !isLlmModel && promptPixels(sample) && (
                             <TextInput
                               label={`Width`}
                               value={sample.width ? `${sample.width}` : ''}
@@ -2321,7 +2409,7 @@ export default function SimpleJob({
                               placeholder={`${jobConfig.config.process[0].sample.width} (default)`}
                             />
                           )}
-                          {!isAudioModel && !isLlmModel && (
+                          {!isAudioModel && !isLlmModel && promptPixels(sample) && (
                             <TextInput
                               label={`Height`}
                               value={sample.height ? `${sample.height}` : ''}
@@ -2404,6 +2492,33 @@ export default function SimpleJob({
                             placeholder={`1.0 (default)`}
                           />
                         </div>
+                        {/* DUAL BUILD: this prompt's own LoRAs, on top of the Sample card's extra LoRAs (ComfyUI only) */}
+                        {!!(
+                          jobConfig.config.process[0].sample.comfy_sample ||
+                          jobConfig.config.process[0].sample.comfy_workflow
+                        ) && (
+                          <div className="mt-2">
+                            {!!sample.extra_loras?.length && (
+                              <label className="block text-xs mb-1 text-gray-300">Prompt {i + 1} LoRAs</label>
+                            )}
+                            <ExtraLorasEditor
+                              value={sample.extra_loras}
+                              options={comfyLoras}
+                              server={jobConfig.config.process[0].sample.comfy_server ?? ''}
+                              addLabel={`Add LoRA to prompt ${i + 1}`}
+                              className="max-w-2xl"
+                              onChange={v => {
+                                if (v.length) {
+                                  setJobConfig(v, `config.process[0].sample.samples[${i}].extra_loras`);
+                                  return;
+                                }
+                                const newSamples = objectCopy(jobConfig.config.process[0].sample.samples);
+                                delete newSamples[i].extra_loras;
+                                setJobConfig(newSamples, 'config.process[0].sample.samples');
+                              }}
+                            />
+                          </div>
+                        )}
                       </div>
                       {modelArch?.additionalSections?.includes('datasets.multi_control_paths') && (
                         <FormGroup label="Control Images" className="pt-2 ml-4">

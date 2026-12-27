@@ -8,6 +8,21 @@ import { resolveDetachedPythonPath } from '../pythonPath';
 import { shutdownPending } from '../shutdownRequest';
 const isWindows = process.platform === 'win32';
 
+// DUAL BUILD: overwrite a file the OS may refuse to overwrite in place. Windows (and a NAS share)
+// answers EPERM to a plain overwrite of a file flagged read-only or hidden, so on that error the
+// read-only flag is cleared and the file replaced instead.
+const writeFileReplacing = (filePath: string, data: string) => {
+  try {
+    fs.writeFileSync(filePath, data);
+    return;
+  } catch (e: any) {
+    if (!['EPERM', 'EACCES'].includes(e?.code) || !fs.existsSync(filePath)) throw e;
+  }
+  fs.chmodSync(filePath, 0o666);
+  fs.unlinkSync(filePath);
+  fs.writeFileSync(filePath, data);
+};
+
 const appendJobLog = (logPath: string, message: string) => {
   fs.appendFile(logPath, message, error => {
     if (error) console.error('Error writing to job log:', error);
@@ -237,7 +252,7 @@ const startAndWatchJob = async (job: Job) => {
     jobConfig.aitk_job_id = jobID;
 
     // write the config file
-    fs.writeFileSync(configPath, JSON.stringify(jobConfig, null, 2));
+    writeFileReplacing(configPath, JSON.stringify(jobConfig, null, 2));
 
     const pythonPath = resolveDetachedPythonPath();
 
@@ -298,6 +313,8 @@ const startAndWatchJob = async (job: Job) => {
         // so pythonPath is pythonw.exe to avoid Windows handing the job a
         // console window of its own.
         try {
+          // a read-only flag would block both the delete and the relay's write
+          if (fs.existsSync(relayPidPath)) fs.chmodSync(relayPidPath, 0o666);
           fs.unlinkSync(relayPidPath);
         } catch {
           // no stale pid file to clear

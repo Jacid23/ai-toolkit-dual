@@ -79,5 +79,16 @@ class BaseTrainProcess(BaseProcess):
     def save_training_config(self):
         os.makedirs(self.meta_root, exist_ok=True)
         save_dif = os.path.join(self.meta_root, f'config.yaml')
-        with open(save_dif, 'w') as f:
-            yaml.dump(self.job.raw_config, f)
+        try:
+            with open(save_dif, 'w') as f:
+                yaml.dump(self.job.raw_config, f)
+        except PermissionError:
+            # DUAL BUILD: Windows / a NAS share refuses to overwrite a file flagged read-only or
+            # hidden; clear the read-only flag and replace the file instead
+            if not os.path.exists(save_dif):
+                raise
+            import stat
+            os.chmod(save_dif, stat.S_IREAD | stat.S_IWRITE)
+            os.remove(save_dif)
+            with open(save_dif, 'w') as f:
+                yaml.dump(self.job.raw_config, f)

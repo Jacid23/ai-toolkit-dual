@@ -15,6 +15,7 @@ import classNames from 'classnames';
 import { FaCaretDown, FaCaretUp } from 'react-icons/fa';
 import SampleImageViewer from './SampleImageViewer';
 import { openConfirm } from './ConfirmModal';
+import { LiveSamplePanel } from './jobs/LiveSample';
 
 interface SampleImagesMenuProps {
   job?: Job | null;
@@ -712,6 +713,7 @@ export default function SampleImages({ job }: SampleImagesProps) {
           </DialogPanel>
         </div>
       </Dialog>
+      <LiveSamplePanel jobId={job.id} />
       <SampleImageViewer
         imgPath={selectedSamplePath}
         numSamples={numSamples}

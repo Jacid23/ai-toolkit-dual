@@ -5,7 +5,14 @@ import { isReadProtectionDisabled, isValidReadKey, READ_KEY_PARAM } from '@/serv
 
 // if route starts with these, reads pass with the read key instead of the token
 // album art is fetched by plain <img> tags, which cannot send the bearer token
-const publicRoutes = ['/api/img/', '/api/files/', '/api/audio/art/'];
+// DUAL BUILD: live sample previews and ComfyUI LoRA thumbnails are <img> tags too
+const publicRoutes = [
+  '/api/img/',
+  '/api/files/',
+  '/api/audio/art/',
+  '/api/sample_queue/live',
+  '/api/comfy/lora_preview',
+];
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 function normalizeHost(rawHost: string, protocol: string): string | null {

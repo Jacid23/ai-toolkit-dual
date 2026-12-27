@@ -26,6 +26,7 @@ interface Props {
   regenState?: 'queued' | 'rendering' | null; // this image's slot in the regen queue
   regenError?: string | null;
   onRegenerate?: (body: { items: { step: number; idx: number }[] } | { step: number }) => Promise<void> | void;
+  onCoverChange?: () => void; // DUAL BUILD: the job's cover (Completed grid view) was set or cleared
 }
 
 export default function SampleImageViewer({
@@ -39,6 +40,7 @@ export default function SampleImageViewer({
   regenState = null,
   regenError = null,
   onRegenerate,
+  onCoverChange,
 }: Props) {
   const [mounted, setMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(Boolean(imgPath));
@@ -48,6 +50,9 @@ export default function SampleImageViewer({
   const [thumbPrompt, setThumbPrompt] = useState<number | null>(null);
   const [thumbMsg, setThumbMsg] = useState<string | null>(null);
   const [thumbBusy, setThumbBusy] = useState(false);
+  // DUAL BUILD: the job's cover in the Completed page's grid view (a sample slot)
+  const [cover, setCover] = useState<{ step: number; idx: number } | null>(null);
+  const [coverBusy, setCoverBusy] = useState(false);
 
   useEffect(() => setMounted(true), []);
 
@@ -56,6 +61,10 @@ export default function SampleImageViewer({
     apiClient
       .get(`/api/jobs/${jobId}/thumbnail`)
       .then(r => setThumbPrompt(typeof r.data?.prompt === 'number' ? r.data.prompt : 0))
+      .catch(() => {});
+    apiClient
+      .get(`/api/jobs/${jobId}/grid_cover`)
+      .then(r => setCover(r.data?.cover ?? null))
       .catch(() => {});
   }, [jobId, Boolean(imgPath)]);
 
@@ -200,6 +209,25 @@ export default function SampleImageViewer({
       setThumbBusy(false);
     }
   }, [jobId, imgInfo]);
+
+  const isCover = cover !== null && cover.step === imgInfo.step && cover.idx === imgInfo.promptIdx;
+  // click the cover again to go back to the default cover
+  const toggleCover = useCallback(async () => {
+    if (!jobId) return;
+    setCoverBusy(true);
+    try {
+      const r = await apiClient.post(
+        `/api/jobs/${jobId}/grid_cover`,
+        isCover ? { clear: true } : { step: imgInfo.step, idx: imgInfo.promptIdx },
+      );
+      setCover(r.data?.cover ?? null);
+      onCoverChange?.();
+    } catch (e: any) {
+      setThumbMsg(e?.response?.data?.error || 'Could not set the cover');
+    } finally {
+      setCoverBusy(false);
+    }
+  }, [jobId, imgInfo, isCover, onCoverChange]);
 
   const sampleItem = useMemo<SampleItem | null>(() => {
     if (!sampleConfig) return null;
@@ -487,6 +515,23 @@ export default function SampleImageViewer({
 
               {jobId && imgPath && !isText(imgPath) && !isAudio(imgPath) && !isVideo(imgPath) && (
                 <div className="mr-4 flex flex-col items-end gap-0.5">
+                  <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleCover}
+                    disabled={coverBusy}
+                    title={
+                      isCover
+                        ? "This image is the training's cover in the Completed grid view (click to go back to the default)"
+                        : "Make this image the training's cover in the Completed grid view"
+                    }
+                    className={classNames(
+                      'rounded-md px-2.5 py-1 text-xs disabled:opacity-60',
+                      isCover ? 'bg-green-800 hover:bg-green-700 text-green-100' : 'bg-gray-700 hover:bg-gray-600 text-gray-100',
+                    )}
+                  >
+                    {coverBusy ? 'Saving…' : isCover ? 'Cover ✓' : 'Set as cover'}
+                  </button>
                   <button
                     type="button"
                     onClick={setAsThumbnail}
@@ -505,6 +550,7 @@ export default function SampleImageViewer({
                         ? `Thumbnail: prompt ${imgInfo.promptIdx + 1} ✓`
                         : 'Set as thumbnail'}
                   </button>
+                  </div>
                   {thumbMsg && <span className="text-[11px] text-gray-400 max-w-[260px] text-right">{thumbMsg}</span>}
                 </div>
               )}

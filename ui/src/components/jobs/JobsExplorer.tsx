@@ -5,19 +5,35 @@
 // sort, again to reverse, shift-click for a second key) the viewer picks, any config field included.
 // Tags are labels on top of the folders. Columns resize (drag a header's edge) and reorder (drag
 // a header); sort, columns, order, widths and the open group are kept per browser. The page itself
-// never scrolls: the list scrolls in its card under a header that stays put.
+// never scrolls: the list scrolls in its card under a header that stays put. Grid view shows the
+// same trainings (same group, search and sort) as cards with their cover sample and star rating.
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Job } from '@prisma/client';
 import classNames from 'classnames';
-import { ChevronDown, ChevronRight, Columns3, Folder, RefreshCw, Search, Tag, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Columns3,
+  Folder,
+  LayoutGrid,
+  List,
+  RefreshCw,
+  Search,
+  Tag,
+  X,
+} from 'lucide-react';
 import { CgSpinner } from 'react-icons/cg';
 import JobActionBar from '@/components/JobActionBar';
 import SampleImageViewer from '@/components/SampleImageViewer';
 import { openConfirm } from '@/components/ConfirmModal';
 import { apiClient } from '@/utils/api';
 import { getTotalSteps } from '@/utils/jobs';
+import { encodeFilePathForUrl } from '@/utils/basic';
 import SamplePreview from './SamplePreview';
+import Stars from './Stars';
 import {
   GroupNode,
   JobFileInfo,
@@ -72,6 +88,8 @@ const BUILT_IN: Col[] = [
     get: r => r.job.status,
     render: r => <span className={STATUS_CLASS[r.job.status] ?? 'text-gray-400'}>{r.job.status}</span>,
   },
+  // drawn as clickable stars in the table (see the cells); sorts by the number, unrated last
+  { key: 'rating', title: 'Rating', get: r => r.rating || null, width: 100, empty: 'not rated' },
   {
     key: 'steps',
     title: 'Steps',
@@ -141,6 +159,7 @@ const BUILT_IN: Col[] = [
 const DEFAULT_COLS = [
   'group',
   'status',
+  'rating',
   'steps',
   'model',
   'type',
@@ -153,6 +172,8 @@ const DEFAULT_COLS = [
   'ckpt',
   'tags',
 ];
+// columns added to the defaults later: shown once to a browser whose saved columns predate them
+const NEW_COLS = ['rating'];
 const NAME_WIDTH = 280;
 const SELECT_WIDTH = 32;
 const ACTIONS_WIDTH = 240;
@@ -168,6 +189,9 @@ type Prefs = {
   collapsed: string[];
   order: string[]; // column order (keys); unlisted ones follow in their default place
   widths: Record<string, number>; // column widths the viewer dragged, px ('name' included)
+  view: 'list' | 'grid';
+  cardSize: number; // grid card width, px
+  added: string[]; // NEW_COLS this browser has already been given
 };
 const PREFS_KEY = 'aitk.jobsExplorer.v1';
 const DEFAULT_PREFS: Prefs = {
@@ -178,12 +202,19 @@ const DEFAULT_PREFS: Prefs = {
   collapsed: [],
   order: [],
   widths: {},
+  view: 'list',
+  cardSize: 200,
+  added: NEW_COLS,
 };
 
 const loadPrefs = (): Prefs => {
   try {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null');
-    return p ? { ...DEFAULT_PREFS, ...p } : DEFAULT_PREFS;
+    if (!p) return DEFAULT_PREFS;
+    const added: string[] = Array.isArray(p.added) ? p.added : [];
+    const fresh = NEW_COLS.filter(k => !added.includes(k));
+    const cols: string[] = Array.isArray(p.cols) ? p.cols : DEFAULT_COLS;
+    return { ...DEFAULT_PREFS, ...p, cols: [...cols, ...fresh.filter(k => !cols.includes(k))], added: NEW_COLS };
   } catch {
     return DEFAULT_PREFS;
   }
@@ -489,6 +520,142 @@ export default function JobsExplorer({
     return out;
   };
 
+  // --- grid view: a card per training, its cover sample on top ------------------------------
+  const sortKeys: { key: string; title: string }[] = [{ key: 'name', title: 'Name' }, ...BUILT_IN, ...columns].filter(
+    (c, i, all) => all.findIndex(x => x.key === c.key) === i,
+  );
+  // the file server's thumbs are 300px; bigger cards load the full image
+  const coverSrc = (p: string) => `/api/img/${encodeFilePathForUrl(p)}${prefs.cardSize > 300 ? '' : '?thumb=1'}`;
+  const gridView = (
+    <div className="flex-1 min-h-0 overflow-auto rounded-lg border border-gray-800 p-2">
+      {shown.length === 0 ? (
+        <div className="py-6 text-center text-sm text-gray-500">{rows.length ? 'No jobs match' : 'No jobs'}</div>
+      ) : (
+        <div
+          className="grid gap-2"
+          style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${prefs.cardSize}px, 1fr))` }}
+        >
+          {shown.map(({ row, why }) => {
+            const job = row.job;
+            const total = getTotalSteps(job);
+            const selected = selectedIds.has(job.id);
+            const group = row.info?.group || '(Training Folder)';
+            return (
+              <div
+                key={job.id}
+                className={classNames(
+                  'flex flex-col overflow-hidden rounded-lg border bg-gray-900/60',
+                  selected ? 'border-blue-500' : 'border-gray-800 hover:border-gray-600',
+                )}
+              >
+                <div className="relative aspect-square bg-gray-950">
+                  <Link href={`/jobs/${job.id}`} title={job.name} className="block h-full w-full">
+                    {row.info?.cover ? (
+                      <img
+                        src={coverSrc(row.info.cover)}
+                        alt={job.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-xs text-gray-600">
+                        {row.info ? 'No samples' : ''}
+                      </div>
+                    )}
+                  </Link>
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggleRow(job.id)}
+                    disabled={disabled}
+                    className="absolute left-1.5 top-1.5 h-4 w-4 cursor-pointer accent-blue-500"
+                  />
+                  {row.info?.hasSamples && (
+                    <div className="absolute right-1 top-1 rounded bg-black/60 p-0.5">
+                      <SamplePreview
+                        jobId={job.id}
+                        running={job.status === 'running'}
+                        onOpenImage={(path, set) => setViewer({ path, set, job })}
+                      />
+                    </div>
+                  )}
+                  {['running', 'stopping'].includes(job.status) && (
+                    <CgSpinner className="absolute bottom-1.5 left-1.5 animate-spin text-blue-400" />
+                  )}
+                </div>
+                <div className="min-w-0 space-y-1 p-2">
+                  <div className="flex items-center gap-1">
+                    <Link
+                      href={`/jobs/${job.id}`}
+                      title={job.name}
+                      className="truncate text-sm font-medium hover:text-blue-300"
+                    >
+                      {job.name}
+                    </Link>
+                    <button
+                      type="button"
+                      title="Edit tags"
+                      onClick={() => editTags(job, row.tags)}
+                      className="ml-auto shrink-0 text-gray-600 hover:text-gray-300"
+                    >
+                      <Tag className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <Stars jobId={job.id} value={row.rating} onSaved={onRefresh} />
+                    <span className="truncate text-[11px] text-gray-500">
+                      {job.step.toLocaleString()}
+                      {total ? ` / ${total.toLocaleString()}` : ''}
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] text-gray-500" title={group}>
+                    {group}
+                  </div>
+                  {row.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {row.tags.map(t => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() =>
+                            setQuery(q =>
+                              q.includes(`tag:${t}`) ? q : `${q} tag:${t.includes(' ') ? `"${t}"` : t}`.trim(),
+                            )
+                          }
+                          className="rounded-full bg-gray-800 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-gray-700"
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {why && (
+                    <div className="truncate text-[11px] text-amber-300/80" title={why}>
+                      {why}
+                    </div>
+                  )}
+                  {row.info && !row.info.folderExists && (
+                    <div className="text-[11px] text-red-400">
+                      folder not found ·{' '}
+                      <button
+                        type="button"
+                        onClick={() => locate(job)}
+                        disabled={['running', 'queued', 'stopping'].includes(job.status)}
+                        className="underline hover:text-red-300"
+                      >
+                        Locate…
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="flex gap-4 h-full min-h-0">
       {/* group tree (a select on small screens) */}
@@ -553,7 +720,77 @@ export default function JobsExplorer({
             <RefreshCw className={classNames('w-4 h-4', rescanning && 'animate-spin')} />
             {rescanning ? 'Rescanning…' : 'Rescan locations'}
           </button>
-          <div className="relative">
+          <div className="flex overflow-hidden rounded-md border border-gray-700">
+            {(['list', 'grid'] as const).map(v => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setPrefs({ view: v })}
+                title={v === 'list' ? 'List view' : 'Grid view (cover images)'}
+                className={classNames(
+                  'px-2 py-1',
+                  prefs.view === v ? 'bg-gray-600 text-white' : 'bg-gray-800 text-gray-400 hover:bg-gray-700',
+                )}
+              >
+                {v === 'list' ? <List className="w-4 h-4" /> : <LayoutGrid className="w-4 h-4" />}
+              </button>
+            ))}
+          </div>
+          {prefs.view === 'grid' && (
+            <>
+              <label className="flex items-center gap-1 text-xs text-gray-400" title="Select every shown training">
+                <input
+                  type="checkbox"
+                  checked={allShownSelected}
+                  disabled={disabled}
+                  onChange={() => {
+                    const next = new Set(selectedIds);
+                    shownIds.forEach(id => (allShownSelected ? next.delete(id) : next.add(id)));
+                    setSelectedIds(next);
+                  }}
+                  className="cursor-pointer accent-blue-500"
+                />
+                All
+              </label>
+              <div className="flex items-center gap-1">
+                <select
+                  value={prefs.sorts[0]?.key ?? 'name'}
+                  onChange={e => setPrefs({ sorts: [{ key: e.target.value, dir: prefs.sorts[0]?.dir ?? 1 }] })}
+                  title="Sort by"
+                  className="bg-gray-800 border border-gray-700 rounded-md text-sm px-2 py-1"
+                >
+                  {sortKeys.map(c => (
+                    <option key={c.key} value={c.key}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrefs({
+                      sorts: [{ key: prefs.sorts[0]?.key ?? 'name', dir: prefs.sorts[0]?.dir === 1 ? -1 : 1 }],
+                    })
+                  }
+                  title={prefs.sorts[0]?.dir === 1 ? 'Ascending' : 'Descending'}
+                  className="bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-md px-1.5 py-1"
+                >
+                  {prefs.sorts[0]?.dir === 1 ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
+                </button>
+              </div>
+              <input
+                type="range"
+                min={140}
+                max={420}
+                step={20}
+                value={prefs.cardSize}
+                onChange={e => setPrefs({ cardSize: Number(e.target.value) })}
+                title="Card size"
+                className="w-24 accent-blue-500"
+              />
+            </>
+          )}
+          <div className={classNames('relative', prefs.view === 'grid' && 'hidden')}>
             <button
               type="button"
               onClick={() => setShowCols(v => !v)}
@@ -632,207 +869,215 @@ export default function JobsExplorer({
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-auto rounded-lg border border-gray-800">
-          <table
-            className="table-fixed text-sm"
-            style={{
-              width:
-                SELECT_WIDTH + widthOf('name') + columns.reduce((t, c) => t + widthOf(c.key, c), 0) + ACTIONS_WIDTH,
-            }}
-          >
-            <colgroup>
-              <col style={{ width: SELECT_WIDTH }} />
-              <col style={{ width: widthOf('name') }} />
-              {columns.map(c => (
-                <col key={c.key} style={{ width: widthOf(c.key, c) }} />
-              ))}
-              <col style={{ width: ACTIONS_WIDTH }} />
-            </colgroup>
-            <thead className="sticky top-0 z-10 bg-gray-900 text-gray-400 text-xs select-none shadow-[0_1px_0_0_rgb(31,41,55)]">
-              <tr>
-                <th className="px-2 py-2 text-left">
-                  <input
-                    type="checkbox"
-                    checked={allShownSelected}
-                    disabled={disabled}
-                    onChange={() => {
-                      const next = new Set(selectedIds);
-                      shownIds.forEach(id => (allShownSelected ? next.delete(id) : next.add(id)));
-                      setSelectedIds(next);
-                    }}
-                    className="cursor-pointer accent-blue-500"
-                  />
-                </th>
-                <th
-                  className="relative px-2 py-2 text-left cursor-pointer whitespace-nowrap overflow-hidden"
-                  onClick={e => onSort('name', e.shiftKey)}
-                >
-                  Name{sortMark('name')}
-                  <span
-                    onMouseDown={e => startResize(e, 'name', widthOf('name'))}
-                    onClick={e => e.stopPropagation()}
-                    className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-blue-500/60"
-                  />
-                </th>
+        {prefs.view === 'grid' ? (
+          gridView
+        ) : (
+          <div className="flex-1 min-h-0 overflow-auto rounded-lg border border-gray-800">
+            <table
+              className="table-fixed text-sm"
+              style={{
+                width:
+                  SELECT_WIDTH + widthOf('name') + columns.reduce((t, c) => t + widthOf(c.key, c), 0) + ACTIONS_WIDTH,
+              }}
+            >
+              <colgroup>
+                <col style={{ width: SELECT_WIDTH }} />
+                <col style={{ width: widthOf('name') }} />
                 {columns.map(c => (
+                  <col key={c.key} style={{ width: widthOf(c.key, c) }} />
+                ))}
+                <col style={{ width: ACTIONS_WIDTH }} />
+              </colgroup>
+              <thead className="sticky top-0 z-10 bg-gray-900 text-gray-400 text-xs select-none shadow-[0_1px_0_0_rgb(31,41,55)]">
+                <tr>
+                  <th className="px-2 py-2 text-left">
+                    <input
+                      type="checkbox"
+                      checked={allShownSelected}
+                      disabled={disabled}
+                      onChange={() => {
+                        const next = new Set(selectedIds);
+                        shownIds.forEach(id => (allShownSelected ? next.delete(id) : next.add(id)));
+                        setSelectedIds(next);
+                      }}
+                      className="cursor-pointer accent-blue-500"
+                    />
+                  </th>
                   <th
-                    key={c.key}
-                    draggable
-                    onDragStart={e => {
-                      if (resizing.current) return e.preventDefault();
-                      setDragKey(c.key);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onDragOver={e => {
-                      if (!dragKey) return;
-                      e.preventDefault();
-                      setDropKey(c.key);
-                    }}
-                    onDragLeave={() => setDropKey(k => (k === c.key ? null : k))}
-                    onDrop={e => {
-                      e.preventDefault();
-                      dropOn(c.key);
-                      setDragKey(null);
-                      setDropKey(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragKey(null);
-                      setDropKey(null);
-                    }}
-                    className={classNames(
-                      'relative px-2 py-2 text-left cursor-pointer whitespace-nowrap overflow-hidden text-ellipsis',
-                      dragKey === c.key && 'opacity-40',
-                      dropKey === c.key && dragKey !== c.key && 'shadow-[inset_2px_0_0_0_rgb(59,130,246)]',
-                    )}
-                    onClick={e => onSort(c.key, e.shiftKey)}
-                    title={`${c.key.startsWith('cfg:') ? c.key.slice(4) : c.title} · click to sort, shift-click for a second sort, drag to move, drag the edge to resize`}
+                    className="relative px-2 py-2 text-left cursor-pointer whitespace-nowrap overflow-hidden"
+                    onClick={e => onSort('name', e.shiftKey)}
                   >
-                    {c.title}
-                    {sortMark(c.key)}
+                    Name{sortMark('name')}
                     <span
-                      draggable={false}
-                      onDragStart={e => e.preventDefault()}
-                      onMouseDown={e => startResize(e, c.key, widthOf(c.key, c))}
+                      onMouseDown={e => startResize(e, 'name', widthOf('name'))}
                       onClick={e => e.stopPropagation()}
                       className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-blue-500/60"
                     />
                   </th>
-                ))}
-                <th className="px-2 py-2 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map(({ row, why }) => {
-                const job = row.job;
-                return (
-                  <tr key={job.id} className="border-t border-gray-800 hover:bg-gray-900/60 align-top">
-                    <td className="px-2 py-1.5">
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(job.id)}
-                        onChange={() => toggleRow(job.id)}
-                        disabled={disabled}
-                        className="cursor-pointer accent-blue-500"
+                  {columns.map(c => (
+                    <th
+                      key={c.key}
+                      draggable
+                      onDragStart={e => {
+                        if (resizing.current) return e.preventDefault();
+                        setDragKey(c.key);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={e => {
+                        if (!dragKey) return;
+                        e.preventDefault();
+                        setDropKey(c.key);
+                      }}
+                      onDragLeave={() => setDropKey(k => (k === c.key ? null : k))}
+                      onDrop={e => {
+                        e.preventDefault();
+                        dropOn(c.key);
+                        setDragKey(null);
+                        setDropKey(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragKey(null);
+                        setDropKey(null);
+                      }}
+                      className={classNames(
+                        'relative px-2 py-2 text-left cursor-pointer whitespace-nowrap overflow-hidden text-ellipsis',
+                        dragKey === c.key && 'opacity-40',
+                        dropKey === c.key && dragKey !== c.key && 'shadow-[inset_2px_0_0_0_rgb(59,130,246)]',
+                      )}
+                      onClick={e => onSort(c.key, e.shiftKey)}
+                      title={`${c.key.startsWith('cfg:') ? c.key.slice(4) : c.title} · click to sort, shift-click for a second sort, drag to move, drag the edge to resize`}
+                    >
+                      {c.title}
+                      {sortMark(c.key)}
+                      <span
+                        draggable={false}
+                        onDragStart={e => e.preventDefault()}
+                        onMouseDown={e => startResize(e, c.key, widthOf(c.key, c))}
+                        onClick={e => e.stopPropagation()}
+                        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-blue-500/60"
                       />
-                    </td>
-                    <td className="px-2 py-1.5 overflow-hidden">
-                      <div className="flex items-center gap-1.5">
-                        {row.info?.hasSamples && (
-                          <SamplePreview
-                            jobId={job.id}
-                            running={job.status === 'running'}
-                            onOpenImage={(path, set) => setViewer({ path, set, job })}
-                          />
-                        )}
-                        <Link
-                          href={`/jobs/${job.id}`}
-                          title={job.name}
-                          className="font-medium truncate hover:text-blue-300"
-                        >
-                          {['running', 'stopping'].includes(job.status) && (
-                            <CgSpinner className="inline animate-spin mr-1 text-blue-400" />
+                    </th>
+                  ))}
+                  <th className="px-2 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map(({ row, why }) => {
+                  const job = row.job;
+                  return (
+                    <tr key={job.id} className="border-t border-gray-800 hover:bg-gray-900/60 align-top">
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(job.id)}
+                          onChange={() => toggleRow(job.id)}
+                          disabled={disabled}
+                          className="cursor-pointer accent-blue-500"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5 overflow-hidden">
+                        <div className="flex items-center gap-1.5">
+                          {row.info?.hasSamples && (
+                            <SamplePreview
+                              jobId={job.id}
+                              running={job.status === 'running'}
+                              onOpenImage={(path, set) => setViewer({ path, set, job })}
+                            />
                           )}
-                          {job.name}
-                        </Link>
-                        <button
-                          type="button"
-                          title="Edit tags"
-                          onClick={() => editTags(job, row.tags)}
-                          className="text-gray-600 hover:text-gray-300"
-                        >
-                          <Tag className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      {row.tags.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {row.tags.map(t => (
-                            <button
-                              key={t}
-                              type="button"
-                              onClick={() =>
-                                setQuery(q =>
-                                  q.includes(`tag:${t}`) ? q : `${q} tag:${t.includes(' ') ? `"${t}"` : t}`.trim(),
-                                )
-                              }
-                              className="rounded-full bg-gray-800 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-gray-700"
-                            >
-                              {t}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {why && (
-                        <div className="text-[11px] text-amber-300/80 mt-0.5 truncate" title={why}>
-                          {why}
-                        </div>
-                      )}
-                      {row.info && !row.info.folderExists && (
-                        <div className="text-[11px] text-red-400 mt-0.5">
-                          folder not found ·{' '}
+                          <Link
+                            href={`/jobs/${job.id}`}
+                            title={job.name}
+                            className="font-medium truncate hover:text-blue-300"
+                          >
+                            {['running', 'stopping'].includes(job.status) && (
+                              <CgSpinner className="inline animate-spin mr-1 text-blue-400" />
+                            )}
+                            {job.name}
+                          </Link>
                           <button
                             type="button"
-                            onClick={() => locate(job)}
-                            disabled={['running', 'queued', 'stopping'].includes(job.status)}
-                            className="underline hover:text-red-300"
+                            title="Edit tags"
+                            onClick={() => editTags(job, row.tags)}
+                            className="text-gray-600 hover:text-gray-300"
                           >
-                            Locate…
+                            <Tag className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                      )}
-                    </td>
-                    {columns.map(c => (
-                      <td
-                        key={c.key}
-                        className="px-2 py-1.5 whitespace-nowrap overflow-hidden text-ellipsis text-gray-300"
-                        title={String(c.get(row) ?? '')}
-                      >
-                        {(() => {
-                          // no value says so ("none", "never", 0), never a blank
-                          const v = c.render ? c.render(row) : c.get(row);
-                          return v === '' || v === null || v === undefined ? (
-                            <span className="text-gray-600">{c.empty ?? 'none'}</span>
-                          ) : (
-                            v
-                          );
-                        })()}
+                        {row.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {row.tags.map(t => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() =>
+                                  setQuery(q =>
+                                    q.includes(`tag:${t}`) ? q : `${q} tag:${t.includes(' ') ? `"${t}"` : t}`.trim(),
+                                  )
+                                }
+                                className="rounded-full bg-gray-800 px-2 py-0.5 text-[11px] text-gray-300 hover:bg-gray-700"
+                              >
+                                {t}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {why && (
+                          <div className="text-[11px] text-amber-300/80 mt-0.5 truncate" title={why}>
+                            {why}
+                          </div>
+                        )}
+                        {row.info && !row.info.folderExists && (
+                          <div className="text-[11px] text-red-400 mt-0.5">
+                            folder not found ·{' '}
+                            <button
+                              type="button"
+                              onClick={() => locate(job)}
+                              disabled={['running', 'queued', 'stopping'].includes(job.status)}
+                              className="underline hover:text-red-300"
+                            >
+                              Locate…
+                            </button>
+                          </div>
+                        )}
                       </td>
-                    ))}
-                    <td className="px-2 py-1.5 text-right">
-                      <JobActionBar job={job} onRefresh={onRefresh} autoStartQueue={false} />
+                      {columns.map(c => (
+                        <td
+                          key={c.key}
+                          className="px-2 py-1.5 whitespace-nowrap overflow-hidden text-ellipsis text-gray-300"
+                          title={c.key === 'rating' ? undefined : String(c.get(row) ?? '')}
+                        >
+                          {c.key === 'rating' ? (
+                            <Stars jobId={job.id} value={row.rating} onSaved={onRefresh} />
+                          ) : (
+                            (() => {
+                              // no value says so ("none", "never", 0), never a blank
+                              const v = c.render ? c.render(row) : c.get(row);
+                              return v === '' || v === null || v === undefined ? (
+                                <span className="text-gray-600">{c.empty ?? 'none'}</span>
+                              ) : (
+                                v
+                              );
+                            })()
+                          )}
+                        </td>
+                      ))}
+                      <td className="px-2 py-1.5 text-right">
+                        <JobActionBar job={job} onRefresh={onRefresh} autoStartQueue={false} />
+                      </td>
+                    </tr>
+                  );
+                })}
+                {shown.length === 0 && (
+                  <tr>
+                    <td colSpan={columns.length + 3} className="px-2 py-6 text-center text-gray-500">
+                      {rows.length ? 'No jobs match' : 'No jobs'}
                     </td>
                   </tr>
-                );
-              })}
-              {shown.length === 0 && (
-                <tr>
-                  <td colSpan={columns.length + 3} className="px-2 py-6 text-center text-gray-500">
-                    {rows.length ? 'No jobs match' : 'No jobs'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {viewer && (
@@ -843,6 +1088,7 @@ export default function JobsExplorer({
           sampleConfig={(toRow(viewer.job, undefined).proc.sample ?? null) as any}
           onChange={p => setViewer(v => (p && v ? { ...v, path: p } : null))}
           jobId={viewer.job.id}
+          onCoverChange={() => loadInfos(true)}
         />
       )}
     </div>

@@ -25,10 +25,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const prompts = jobSamplePrompts(job);
 
   // the newest LoRA's step (read from inside each file: checkpoints are named _01, _02 …)
-  let total = 0;
-  try {
-    total = Number(JSON.parse(job.job_config)?.config?.process?.[0]?.train?.steps) || 0;
-  } catch {}
+  // (a job marked completed early has total_steps = the step it reached)
+  let total = job.total_steps ?? 0;
+  if (!total) {
+    try {
+      total = Number(JSON.parse(job.job_config)?.config?.process?.[0]?.train?.steps) || 0;
+    } catch {}
+  }
   const { files } = await scanFolder(await jobOutputFolder(job)).catch(() => ({
     files: [] as { step: number | null }[],
   }));

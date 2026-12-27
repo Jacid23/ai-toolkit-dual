@@ -20,6 +20,7 @@ type Props = {
   onSettingsChange: (settings: ComfySampleSettings) => void;
   server?: string; // '' = Default, else the ComfyUI's address
   onServerChange: (server: string) => void;
+  onLoraOptions?: (loras: string[] | undefined) => void; // the picked ComfyUI's LoRA list, for the prompts' LoRAs
 };
 
 type Servers = { main: string; later: string | null; labels?: { main: string; later: string | null } };
@@ -53,6 +54,7 @@ export default function ComfySampleToggle({
   onSettingsChange,
   server,
   onServerChange,
+  onLoraOptions,
 }: Props) {
   const [servers, setServers] = useState<Servers | null>(null);
   const [comfy, setComfy] = useState<ComfyInfo | null>(null);
@@ -92,6 +94,11 @@ export default function ComfySampleToggle({
       live = false;
     };
   }, [checked, pick, reload]);
+
+  const loraOptions = comfy?.options?.loras;
+  useEffect(() => {
+    onLoraOptions?.(loraOptions);
+  }, [loraOptions, onLoraOptions]);
 
   const nameOf = (url: string | null | undefined) => {
     if (!url) return 'ComfyUI';
@@ -253,6 +260,7 @@ export default function ComfySampleToggle({
             value={s.extra_loras}
             onChange={v => set({ extra_loras: v.length ? v : undefined })}
             options={comfy?.options?.loras}
+            server={pick}
             className="max-w-2xl"
           />
           <p className="text-xs text-gray-500 mt-1">

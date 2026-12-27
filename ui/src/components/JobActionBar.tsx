@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Eye, Trash2, Pen, Play, Pause, Cog, X, Copy, Save, OctagonX, Image, Flag, TextCursorInput } from 'lucide-react';
+import { Eye, Trash2, Pen, Play, Pause, Cog, X, Copy, Save, OctagonX, Image, Flag, TextCursorInput, CircleCheck } from 'lucide-react';
 import { LuLoader } from 'react-icons/lu';
 import { Button } from '@headlessui/react';
 import { openConfirm } from '@/components/ConfirmModal';
@@ -11,6 +11,7 @@ import {
   deleteJob,
   getAvaliableJobActions,
   markJobAsStopped,
+  markJobAsCompleted,
   saveJobNow,
   sampleJobNow,
   stopJobAtCheckpoint,
@@ -42,6 +43,7 @@ type PendingAction =
   | 'save'
   | 'sample'
   | 'markStopped'
+  | 'markCompleted'
   | 'rename';
 
 // If the job never reports a state change (e.g. the request silently failed
@@ -57,7 +59,8 @@ export default function JobActionBar({
   autoStartQueue = false,
   menuAnchor = 'bottom',
 }: JobActionBarProps) {
-  const { canStart, canStop, canDelete, canEdit, canRemoveFromQueue } = getAvaliableJobActions(job);
+  const { canStart, canStop, canDelete, canEdit, canRemoveFromQueue, canMarkCompleted } =
+    getAvaliableJobActions(job);
 
   if (!afterDelete) afterDelete = onRefresh;
 
@@ -110,7 +113,7 @@ export default function JobActionBar({
   const menuItemDisabledClass = `${menuItemClass} opacity-40 cursor-not-allowed`;
   const spinner = <LuLoader className={`${iconSizeClass} animate-spin`} />;
   const menuSpinner = <LuLoader className="w-4 h-4 animate-spin" />;
-  const menuPending = pending === 'save' || pending === 'sample' || pending === 'markStopped';
+  const menuPending = pending === 'save' || pending === 'sample' || pending === 'markStopped' || pending === 'markCompleted';
 
   return (
     <div className={`flex items-center flex-shrink-0 ${className ?? ''}`}>
@@ -352,6 +355,30 @@ export default function JobActionBar({
               >
                 {pending === 'sample' ? menuSpinner : <Image className="w-4 h-4" />}
                 Sample Next Step
+              </div>
+            </MenuItem>
+          )}
+          {canMarkCompleted && (
+            <MenuItem disabled={isBusy}>
+              <div
+                className={isBusy ? menuItemDisabledClass : menuItemEnabledClass}
+                onClick={() => {
+                  if (isBusy) return;
+                  openConfirm({
+                    title: 'Mark as Completed',
+                    message: `Finish this training at step ${job.step}? The checkpoints already saved are the result. It moves to Trainings and stops offering to resume (edit it to add steps if you change your mind).`,
+                    type: 'info',
+                    confirmText: 'Mark as Completed',
+                    onConfirm: () =>
+                      runAction('markCompleted', async () => {
+                        await markJobAsCompleted(job.id);
+                        onRefresh && onRefresh();
+                      }),
+                  });
+                }}
+              >
+                {pending === 'markCompleted' ? menuSpinner : <CircleCheck className="w-4 h-4" />}
+                Mark as Completed
               </div>
             </MenuItem>
           )}

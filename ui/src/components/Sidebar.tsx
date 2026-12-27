@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -16,6 +16,7 @@ import {
   Columns3,
   Library,
   FolderTree,
+  ListOrdered,
 } from 'lucide-react';
 import { FaXTwitter, FaDiscord, FaYoutube } from 'react-icons/fa6';
 import { createGlobalState } from 'react-global-hooks';
@@ -24,13 +25,35 @@ import ThemeLogo from './ThemeLogo';
 import ActiveJobWidget from './ActiveJobWidget';
 import OstrisCloudBalance from './OstrisCloudBalance';
 import { useToolkitShutdown } from './useToolkitShutdown';
+import { apiClient } from '@/utils/api';
 
 export const mobileSidebarState = createGlobalState<boolean>(false);
+
+// DUAL BUILD: how many training samples are still to come (Sample Queue page)
+const useSampleQueueCount = () => {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      apiClient
+        .get('/api/sample_queue?count=1')
+        .then(r => alive && setCount(Number(r.data?.count) || 0))
+        .catch(() => {});
+    load();
+    const t = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+  return count;
+};
 
 const Sidebar = () => {
   const [isMobileOpen, setIsMobileOpen] = mobileSidebarState.use();
   const pathname = usePathname();
   const shutdown = useToolkitShutdown();
+  const sampleCount = useSampleQueueCount();
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -55,6 +78,7 @@ const Sidebar = () => {
     { name: 'New Job', href: '/jobs/new', icon: Plus },
     { name: 'Unfinished', href: '/jobs', icon: BrainCircuit },
     { name: 'Completed', href: '/trainings', icon: FolderTree },
+    { name: 'Sample Queue', href: '/sample-queue', icon: ListOrdered, count: sampleCount },
     { name: 'Compare', href: '/compare', icon: Columns3 },
     { name: 'Datasets', href: '/datasets', icon: Images },
     { name: 'Prompts', href: '/prompts', icon: Library },
@@ -92,6 +116,11 @@ const Sidebar = () => {
               >
                 <item.icon className="w-5 h-5 mr-3" />
                 {item.name}
+                {'count' in item && !!item.count && (
+                  <span className="ml-auto min-w-[1.25rem] rounded-full bg-blue-600 px-1.5 py-0.5 text-center text-[10px] leading-none text-white">
+                    {item.count}
+                  </span>
+                )}
                 {'badge' in item && item.badge && (
                   <span className="ml-2 px-1.5 py-0.5 text-[10px] leading-none uppercase tracking-wide rounded bg-blue-600/20 text-blue-400 border border-blue-500/40">
                     {item.badge}

@@ -9,6 +9,7 @@ import prisma from '@/server/prisma';
 import { jobOutputFolder } from '@/server/jobFolders';
 import type { CompareRun, CompareSettings, ExtraLora, ScannedFile, ScannedRun } from '@/utils/compare';
 import { activeExtraLoras } from '@/utils/compare';
+import { AUTO, isRatio, isSize } from '@/utils/aspectSize';
 
 type RunCfg = Record<string, string | number | null>;
 
@@ -381,6 +382,7 @@ export interface WorkflowMap {
   negative: string | null;
   latent: string | null;
   latentDims: { width: string; height: string } | null;
+  ratio: string | null; // an aspect-ratio / size selector (aspect_ratio + size widgets) setting the latent's size
   loader: Partial<Record<'model' | 'te' | 'vae', { node: string; input: string }>>;
   samplerTargets: { node: string; input: string; field: string }[];
   keep: string[];
@@ -471,7 +473,15 @@ export async function analyzeWorkflow(source: ApiPrompt): Promise<WorkflowMap> {
       return DIM_PAIRS.find(([w, h]) => w in ins && h in ins && !isLink(ins[w]) && !isLink(ins[h])) ?? null;
     };
     const upstreamLatent = g.upstreamFrom(latentLink);
+    // DUAL BUILD: an aspect-ratio / size selector picks the size itself (its input_width/height only
+    // count on 'auto'): it gets the ratio + size, or 'auto' with the exact pixels
+    const isSelector = (id: string) => {
+      const ins = api[id]?.inputs ?? {};
+      return 'aspect_ratio' in ins && 'size' in ins && !isLink(ins.aspect_ratio) && !isLink(ins.size);
+    };
+    const ratio = upstreamLatent.find(isSelector) ?? null;
     const latent =
+      (ratio && dimPairOf(ratio) ? ratio : undefined) ??
       upstreamLatent.find(id => dimPairOf(id)) ??
       keep.find(id => dimPairOf(id)) ??
       upstreamLatent.find(id => /latent/i.test(api[id].class_type) && 'width' in api[id].inputs) ??
@@ -512,6 +522,7 @@ export async function analyzeWorkflow(source: ApiPrompt): Promise<WorkflowMap> {
       negative,
       latent,
       latentDims,
+      ratio,
       loader,
       samplerTargets,
       keep,
@@ -692,6 +703,14 @@ export async function buildPrompt(
     api[map.latent].inputs[map.latentDims.width] = s.width;
     api[map.latent].inputs[map.latentDims.height] = s.height;
     if ('batch_size' in api[map.latent].inputs) api[map.latent].inputs.batch_size = 1;
+  }
+  if (map.ratio && api[map.ratio]) {
+    const r = api[map.ratio].inputs;
+    if (isRatio(s.aspectRatio)) {
+      r.aspect_ratio = s.aspectRatio;
+      if (isSize(s.sizePreset)) r.size = s.sizePreset;
+    } else r.aspect_ratio = AUTO;
+    if ('batch_size' in r && !isLink(r.batch_size)) r.batch_size = 1;
   }
   const values: Record<string, any> = {
     seed: s.seed,

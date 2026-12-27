@@ -3,6 +3,7 @@ import prisma from '@/server/prisma';
 import path from 'path';
 import fs from 'fs';
 import { jobMetaFolder } from '@/server/jobFolders';
+import { AUTO, isRatio, isSize } from '@/utils/aspectSize';
 
 // Only these light settings may be queued for a live apply. Heavy ones (rank,
 // optimizer, model, batch, resolution) are intentionally not hot-swappable.
@@ -103,6 +104,10 @@ export async function POST(request: NextRequest, { params }: { params: { jobID: 
         }
       }
       if ('defer_samples' in updates) set('defer_samples', 'defer_samples', !!updates.defer_samples);
+      // ComfyUI-only: the samples' aspect ratio + size ('auto' = width × height)
+      if (typeof body?.sample_aspect_ratio === 'string')
+        set('aspect_ratio', 'aspect_ratio', isRatio(body.sample_aspect_ratio) ? body.sample_aspect_ratio : AUTO);
+      if (isSize(body?.sample_size)) set('size', 'size', body.sample_size);
       const num = (name: string, key: string) => {
         const v = Number(updates[name]);
         if (name in updates && isFinite(v)) set(name, key, v);

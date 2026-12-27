@@ -10,12 +10,15 @@ export type JobFileInfo = {
   lastLora: number | null;
   ckptSize: number | null; // one LoRA's size (the newest checkpoint)
   hasSamples: boolean;
+  cover: string | null; // the grid view's image: the picked cover sample, else the default one
+  coverPicked: boolean; // the job has a cover of its own (aitk_cover)
 };
 
 export type Row = {
   job: Job;
   proc: any;
   tags: string[];
+  rating: number; // 0 = not rated, else 1–5 stars (aitk_rating)
   info: JobFileInfo | undefined;
   flat: [string, string][]; // every config value as [path, value], for search and custom columns
 };
@@ -40,7 +43,9 @@ export const toRow = (job: Job, info: JobFileInfo | undefined): Row => {
   const flat: [string, string][] = [];
   flatten(proc, '', flat);
   const tags = Array.isArray(cfg?.aitk_tags) ? cfg.aitk_tags.map(String) : [];
-  return { job, proc, tags, info, flat };
+  const r = Number(cfg?.aitk_rating);
+  const rating = Number.isInteger(r) && r >= 1 && r <= 5 ? r : 0;
+  return { job, proc, tags, rating, info, flat };
 };
 
 const baseName = (p: string) =>
@@ -121,7 +126,8 @@ export const valueAt = (r: Row, path: string) =>
 
 // --- search -------------------------------------------------------------------------------
 // words all must match (name, group, status, tags, any config value); key:value narrows to a field
-// (optimizer:automagic4, rank:32, model:raw, tag:best, group:lexi, trained:2026-10, after:2026-10-20)
+// (optimizer:automagic4, rank:32, model:raw, tag:best, group:lexi, trained:2026-10, after:2026-10-20,
+// rating:4, rating:>=4, rating:<3; rating:0 = not rated)
 type Token = { key: string | null; value: string };
 
 export const parseSearch = (q: string): Token[] => {
@@ -178,6 +184,14 @@ export const matchRow = (r: Row, tokens: Token[]): string | false => {
   let why = '';
   for (const { key, value } of tokens) {
     if (key) {
+      if (key === 'rating' || key === 'stars') {
+        const m = value.match(/^(>=|<=|>|<|=)?(\d)$/);
+        if (!m) return false;
+        const n = Number(m[2]);
+        const ok = { '>=': r.rating >= n, '<=': r.rating <= n, '>': r.rating > n, '<': r.rating < n }[m[1] ?? ''];
+        if (!(ok ?? r.rating === n)) return false;
+        continue;
+      }
       if (key in EXACT) {
         if (String(EXACT[key](r) ?? '').toLowerCase() !== value) return false;
         continue;

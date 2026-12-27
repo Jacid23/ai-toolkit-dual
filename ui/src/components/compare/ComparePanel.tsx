@@ -394,6 +394,7 @@ export default function ComparePanel(p: Props) {
             value={s.extraLoras}
             onChange={v => setSettings({ extraLoras: v })}
             options={p.comfy?.options?.loras}
+            server={s.server === 'later' ? 'later' : 'main'}
             inputClassName={inputCls}
           />
           <p className="mt-1 text-xs text-gray-500">Detailers and the like, applied with every checkpoint (and the base model).</p>

@@ -143,7 +143,14 @@ export const withAllDualSettings = (jobConfig: JobConfig): JobConfig => {
   proc.save ??= {};
   fill(proc.save, { save_start_step: 0, save_schedule: [] });
   proc.sample ??= {};
-  fill(proc.sample, { sample_schedule: [], comfy_sample: false, comfy_server: '', defer_samples: false });
+  fill(proc.sample, {
+    sample_schedule: [],
+    comfy_sample: false,
+    comfy_server: '',
+    defer_samples: false,
+    aspect_ratio: 'auto', // ComfyUI samples: 'auto' = width x height, else ratio + size
+    size: '1k',
+  });
   // blank = the ComfyUI workflow's own choice; strength null = the workflow's own strength
   proc.sample.comfy ??= {};
   fill(proc.sample.comfy, { model: '', te: '', vae: '', sampler: '', scheduler: '', strength: null });

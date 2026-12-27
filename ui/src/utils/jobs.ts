@@ -120,6 +120,11 @@ export const markJobAsStopped = (jobID: string) => {
   });
 };
 
+// DUAL BUILD: finish a stopped training early (status only; the saved checkpoints are the result)
+export const markJobAsCompleted = async (jobID: string) => {
+  await apiClient.post(`/api/jobs/${jobID}/mark_completed`);
+};
+
 export const getJobConfig = (job: Job) => {
   return JSON.parse(job.job_config) as JobConfig;
 };
@@ -132,11 +137,18 @@ export const getAvaliableJobActions = (job: Job) => {
   const canRemoveFromQueue = job.status === 'queued';
   const canStop = job.status === 'running' && !isStopping;
   let canStart = ['stopped', 'error'].includes(job.status) && !isStopping;
-  // can resume if more steps were added
-  if (job.status === 'completed' && (jobConfig.config.process[0].train?.steps || 0) > job.step && !isStopping) {
+  // can resume if more steps were added. DUAL BUILD: a job marked completed early has total_steps
+  // set to the step it reached, so it does not offer to resume until an edit raises the steps
+  if (
+    job.status === 'completed' &&
+    (jobConfig.config.process[0].train?.steps || 0) > job.step &&
+    (job.total_steps == null || job.total_steps > job.step) &&
+    !isStopping
+  ) {
     canStart = true;
   }
-  return { canDelete, canEdit, canStop, canStart, canRemoveFromQueue };
+  const canMarkCompleted = job.job_type === 'train' && ['stopped', 'error'].includes(job.status) && !isStopping;
+  return { canDelete, canEdit, canStop, canStart, canRemoveFromQueue, canMarkCompleted };
 };
 
 export const getNumberOfSamples = (job: Job) => {

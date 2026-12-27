@@ -21,6 +21,9 @@ export interface CompareSettings {
   regen: 'missing' | 'all';
   server?: 'main' | 'later'; // which ComfyUI renders (Settings: ComfyUI Address / Later Samples ComfyUI)
   extraLoras?: ExtraLora[]; // applied with the checkpoint on every image (detailers…)
+  // DUAL BUILD: an "Aspect Ratio Size Selector" in the workflow gets these; none = 'auto' (width × height)
+  aspectRatio?: string;
+  sizePreset?: string;
 }
 
 // name = ComfyUI's LoRA list name (folder/file.safetensors); LoRA Manager's loader takes it too

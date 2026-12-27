@@ -45,6 +45,8 @@ export default function JobLiveEdit({ job }: { job: Job }) {
     updates.defer_samples = !!p.sample?.defer_samples;
     updates.comfy_server = typeof p.sample?.comfy_server === 'string' ? p.sample.comfy_server : '';
     if (p.sample?.comfy) updates.comfy = p.sample.comfy;
+    updates.sample_aspect_ratio = typeof p.sample?.aspect_ratio === 'string' ? p.sample.aspect_ratio : 'auto';
+    if (p.sample?.size) updates.sample_size = p.sample.size;
     const prompts = ((p.sample?.samples as any[]) || []).map(s => s?.prompt).filter(Boolean);
     if (prompts.length) updates.sample_prompts = prompts;
     if (n(p.save?.save_every) != null) updates.save_every = n(p.save?.save_every);
